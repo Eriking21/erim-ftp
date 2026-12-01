@@ -6,11 +6,12 @@
            Version="$(var.Version)"
            UpgradeCode="6F4C8B1E-9A2D-4E7B-B3C1-8D5E2F1A4C90"
            Scope="perMachine"
+           Language="1046"
            InstallerVersion="500"
            Compressed="yes">
 
-    <SummaryInformation Description="erim-ftp — Servidor nativo FTP / FTPS / SFTP (win64 + win32)" />
-    <MajorUpgrade DowngradeErrorMessage="Uma versao mais recente do [ProductName] ja esta instalada." />
+    <SummaryInformation Description="erim-ftp — Servidor nativo FTP / FTPS / SFTP (win64 + win32) · Copyright © 2026 erimCompany" />
+    <MajorUpgrade DowngradeErrorMessage="Uma versão mais recente do [ProductName] já está instalada." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
@@ -28,9 +29,15 @@
       </Directory>
     </StandardDirectory>
 
+    <SetProperty Id="USER_SET_INSTALLFOLDER"
+                 Value="1"
+                 Before="CostFinalize"
+                 Sequence="both"
+                 Condition="INSTALLFOLDER" />
+
     <SetDirectory Id="INSTALLFOLDER"
                   Value="[WindowsVolume]Program Files\erimCompany\erim-ftp"
-                  Condition="VersionNT64 AND NOT Installed AND NOT INSTALLFOLDER" />
+                  Condition="VersionNT64 AND NOT Installed AND NOT USER_SET_INSTALLFOLDER" />
 
     <!-- Start Menu shortcut under erimCompany -->
     <StandardDirectory Id="ProgramMenuFolder">

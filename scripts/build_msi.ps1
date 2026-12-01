@@ -73,11 +73,14 @@ if (-not $wix -or -not (Test-Path $wix)) {
 
 $outMsi = Join-Path $repoRoot "dist\erim-ftp-v$Version-windows-setup.msi"
 $wxs    = Join-Path $repoRoot "installer\erim-ftp.wxs"
+$wxl    = Join-Path $repoRoot "installer\strings.wxl"
 $icon   = Join-Path $repoRoot "resources\app.ico"
 $lic    = Join-Path $repoRoot "installer\license.rtf"
 
 Write-Host "Compilando MSI universal v$Version -> $outMsi ..." -ForegroundColor Cyan
 & $wix build $wxs `
+    -loc $wxl `
+    -culture pt-br `
     -ext WixToolset.UI.wixext/5.0.2 `
     -arch x86 `
     -d "Version=$Version" `
