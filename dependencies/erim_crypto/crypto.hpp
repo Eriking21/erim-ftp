@@ -57,6 +57,11 @@ namespace erim::crypto
         const Key32& pub,
         std::span<const uint8_t> msg
     ) noexcept;
+    bool ed25519_verify(
+        const Key32& pub,
+        std::span<const uint8_t> msg,
+        const Sig64& sig
+    ) noexcept;
 
     // Quick RFC self-verification (SHA-256, SHA-512, X25519, Ed25519, AES-256)
     bool self_test() noexcept;

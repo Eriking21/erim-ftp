@@ -5,8 +5,12 @@
 <h1 align="center">erim-ftp</h1>
 
 <p align="center">
-  Servidor nativo em <strong>C++23</strong> para <strong>FTP</strong>, <strong>FTPS</strong> e <strong>SFTP</strong> com interface de linha de comando (<code>erim-ftp-cli</code>) e interface gráfica nativa (<code>erim-ftp-gui</code>).<br/>
+  Servidor nativo em <strong>C++23</strong> para <strong>FTP</strong>, <strong>FTPS</strong> e <strong>SFTP</strong> com CLI (<code>erim-ftp-cli</code>) e interface gráfica nativa com tema escuro (<code>erim-ftp-gui</code>).<br/>
   Zero Python · Zero dependências externas de runtime · Cross-platform (<code>.win.</code> / <code>.unix.</code>)
+</p>
+
+<p align="center">
+  <img src="resources/gui_preview.png" alt="erim-ftp-gui preview" width="820" />
 </p>
 
 ---
@@ -15,14 +19,17 @@
 
 - **3 protocolos nativos em C++23:**
   - **FTP (`--mode=ftp`):** RFC 959 completo (`PASV`, `EPSV`, `PORT`, `LIST`, `NLST`, `MLSD`, `MLST`, `RETR`, `STOR`, `APPE`, `DELE`, `MKD`, `RMD`, `RNFR`/`RNTO`, `REST`, `SIZE`, `MDTM`).
-  - **FTPS (`--mode=ftps`):** Explicit TLS (`AUTH TLS`, `PBSZ 0`, `PROT P`) usando **Windows SChannel + CNG RSA-2048** nativo (com certificado autoassinado gerado automaticamente) e OpenSSL no Unix.
-  - **SFTP (`--mode=sftp`):** Pilha SSHv2 + SFTP v3 100% em C++23 (`curve25519-sha256`, `ssh-ed25519`, `aes256-ctr`, `hmac-sha2-256`) compatível com OpenSSH `sftp`, FileZilla e WinSCP.
+  - **FTPS (`--mode=ftps`):** Explicit TLS (`AUTH TLS`, `PBSZ 0`, `PROT P`) usando **Windows SChannel + CNG RSA-2048** nativo (certificado autoassinado automático) e OpenSSL no Unix.
+  - **SFTP (`--mode=sftp`):** Pilha SSHv2 + SFTP v3 100% em C++23 (`curve25519-sha256`, `ssh-ed25519`, `aes256-ctr`, `hmac-sha2-256`) com suporte a **autenticação por senha, modo anônimo e chave pública `ssh-ed25519` (`authorized_keys`)**.
 - **Multi-usuário com ACL por conta (`-u` / `--user=`):**
   - Múltiplas contas separadas por vírgula com permissão individual (`r` ou `rw`, padrão `r`).
-  - Suporte a modo anônimo (`::r` / `::rw`, padrão ao omitir `-u`), usuários sem senha (`gustavo`) e wildcard de usuário com código/senha (`*:magic_code:r`).
+  - Padrão ao omitir `-u`: **`::r`** (anônimo somente leitura).
   - Isolamento estrito (*chroot*) na pasta compartilhada (`-d` / `--dir=`).
-- **Gerenciamento de daemons sincronizado:**
-  - `erim-ftp-cli` e `erim-ftp-gui` compartilham o mesmo registro de instâncias ativas — inicie pela GUI e pare pela CLI (ou vice-versa).
+- **Interface Gráfica (`erim-ftp-gui`) sincronizada com a CLI:**
+  - **QR Code nativo** (gerador ISO/IEC 18004 em C++23 puro) para conectar o celular na rede local apontando a câmera.
+  - **Logs de atividade em tempo real** (logins, uploads, downloads, exclusões) na GUI e via `erim-ftp-cli --logs`.
+  - **Favoritos (presets salvos)** para recarregar pasta, contas, modo e porta em 1 clique.
+  - **Bandeja do sistema (*System Tray*)** com menu rápido (`Abrir/Ocultar`, `Parar Todos`, `Sair`).
 
 ---
 
@@ -31,7 +38,7 @@
 ### Regras de sintaxe
 - **Forma curta:** flag + espaço + valor (`-p 2121`)
 - **Forma longa:** valor após `=` no mesmo argumento (`--port=2121`)
-- **Sem valor:** `-l` / `--list` e `-h` / `--help`
+- **Sem valor:** `-l` / `--list`, `--logs` e `-h` / `--help`
 
 ### Parâmetros
 
@@ -43,6 +50,7 @@
 | `-m` | `--mode=` | `ftp` \| `ftps` \| `sftp` | `ftp` | Protocolo do servidor |
 | `-s` | `--stop=` | `<port>` \| `all` | — | Encerra o servidor na porta informada (ou todos) |
 | `-l` | `--list` | *(sem valor)* | — | Lista os servidores ativos |
+| — | `--logs` | *(sem valor)* | — | Exibe logs recentes de conexões e transferências |
 | `-h` | `--help` | *(sem valor)* | — | Exibe a ajuda |
 
 ### Sintaxe de `--user=` (`<user>[:<password>][:<r|rw>]`)
@@ -60,6 +68,11 @@
 
 > **Prioridade de autenticação:** correspondência exata de usuário → wildcard com senha (`*:...`) → anônimo (`::r`/`::rw`). Uma conta exata não pode ser burlada usando a senha wildcard ou anônima.
 
+### Autenticação por chave pública SFTP (`ssh-ed25519`)
+Adicione suas chaves públicas `ssh-ed25519` em:
+- `%LOCALAPPDATA%\erim-ftp\authorized_keys` (Windows) ou `~/.local/share/erim-ftp/authorized_keys` (Unix)
+- ou `~/.ssh/authorized_keys`
+
 ### Exemplos
 
 ```powershell
@@ -72,22 +85,15 @@ erim-ftp-cli --user=erim:password:rw,::r,gustavo,jose:pass,*:magic_code:r -p 212
 # FTPS (TLS nativo)
 erim-ftp-cli -u erim:1234:rw -m ftps -p 2121 -d D:\Downloads
 
-# SFTP nativo (SSHv2)
+# SFTP nativo (SSHv2 com suporte a senha e chave pública ssh-ed25519)
 erim-ftp-cli -u erim:1234:rw -m sftp -p 2222 -d D:\Downloads
 
-# Listar servidores ativos e encerrar
+# Listar servidores, ver logs e encerrar
 erim-ftp-cli -l
+erim-ftp-cli --logs
 erim-ftp-cli -s 2121
 erim-ftp-cli --stop=all
 ```
-
----
-
-## Interface Gráfica (`erim-ftp-gui`)
-
-Execute `erim-ftp-gui` para abrir o gerenciador nativo com tema escuro:
-- Seletor nativo de pasta, construtor rápido de contas/permissões (`r` / `rw`), escolha de modo (`ftp` / `ftps` / `sftp`) e porta.
-- Lista de servidores ativos atualizada automaticamente a cada 2 segundos com ícones por protocolo, cópia rápida de URL (ou duplo clique), abrir pasta e parar selecionado/todos.
 
 ---
 
@@ -107,10 +113,13 @@ erim-ftp/
 ├── CMakeLists.txt
 ├── CMakePresets.json
 ├── CMake/               # módulos customizados (compiler_options, platform, dependencies)
-├── dependencies/        # nlohmann/json e erim_crypto (SHA-256/512, AES-256-CTR, X25519, Ed25519)
+├── dependencies/
+│   ├── nlohmann/        # JSON (registro e favoritos)
+│   ├── erim_crypto/     # SHA-256/512, HMAC-SHA256, AES-256-CTR, X25519, Ed25519 (sign + verify)
+│   └── erim_qr/         # gerador nativo de QR Code ISO/IEC 18004 (ECC-M)
 ├── includes/            # headers comuns + cross-platform (.win.hpp / .unix.hpp)
 ├── srcs/                # implementações comuns + cross-platform (.win.cpp / .unix.cpp)
-└── resources/           # app.ico, app_icon.png e erim_ftp.rc
+└── resources/           # app.ico, app_icon.png, gui_preview.png e erim_ftp.rc
 ```
 
 ---

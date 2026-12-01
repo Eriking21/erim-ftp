@@ -96,6 +96,10 @@ namespace erim::cli
                 is_list = true;
                 continue;
             }
+            if (arg == "--logs") {
+                out.action = Action::ShowLogs;
+                return true;
+            }
             if (arg == "--_worker") {
                 is_worker = true;
                 continue;
@@ -237,6 +241,8 @@ namespace erim::cli
             << "    Encerra servidor na porta informada (ou todos)\n"
             << "  " << CYAN << "-l               --list" << NC
             << "               Lista servidores erim-ftp ativos\n"
+            << "  " << CYAN << "                 --logs" << NC
+            << "               Exibe logs recentes de conexoes/transferencias\n"
             << "  " << CYAN << "-h               --help" << NC
             << "               Exibe esta ajuda\n\n"
             << BOLD << "Sintaxe de --user (<user>[:<pass>][:<r|rw>], padrao :r):" << NC << "\n"

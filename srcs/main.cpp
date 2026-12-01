@@ -1,3 +1,4 @@
+#include "activity_log.hpp"
 #include "auth.hpp"
 #include "cli.hpp"
 #include "colors.hpp"
@@ -105,6 +106,21 @@ namespace
         return 1;
     }
 
+    int cmd_logs() {
+        using namespace erim::ui;
+        banner("Logs recentes de atividade (erim-ftp)");
+        auto lines = erim::logs::read_recent_lines(60);
+        if (lines.empty()) {
+            std::cout << GRAY << "  Nenhum evento registrado ainda." << NC << "\n\n";
+            return 0;
+        }
+        for (const auto& l : lines) {
+            std::cout << "  " << l << "\n";
+        }
+        std::cout << "\n";
+        return 0;
+    }
+
     int cmd_start(const erim::cli::CliOptions& opts) {
         using namespace erim::ui;
 
@@ -151,6 +167,8 @@ int main(int argc, char* argv[]) {
             return cmd_list();
         case erim::cli::Action::StopServer:
             return cmd_stop(opts.stop_target);
+        case erim::cli::Action::ShowLogs:
+            return cmd_logs();
         case erim::cli::Action::InternalWorker:
             return run_internal_worker(opts);
         case erim::cli::Action::StartServer:

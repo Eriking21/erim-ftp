@@ -1,5 +1,6 @@
 #include "sftp_server.hpp"
 
+#include "activity_log.hpp"
 #include "erim_crypto/crypto.hpp"
 #include "net_socket.hpp"
 #include "process_mgr.hpp"
@@ -34,6 +35,7 @@ namespace erim::server
         constexpr uint8_t SSH_MSG_USERAUTH_REQUEST          = 50;
         constexpr uint8_t SSH_MSG_USERAUTH_FAILURE          = 51;
         constexpr uint8_t SSH_MSG_USERAUTH_SUCCESS          = 52;
+        constexpr uint8_t SSH_MSG_USERAUTH_PK_OK            = 60;
         constexpr uint8_t SSH_MSG_GLOBAL_REQUEST            = 80;
         constexpr uint8_t SSH_MSG_REQUEST_FAILURE           = 82;
         constexpr uint8_t SSH_MSG_CHANNEL_OPEN              = 90;
@@ -228,6 +230,106 @@ namespace erim::server
                 fout.write(reinterpret_cast<const char*>(kp.seed.data()), 32);
             }
             return kp;
+        }
+
+        std::vector<uint8_t> base64_decode(std::string_view in) {
+            static constexpr int8_t kDec[128] = {
+                -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+                -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+                -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,-1,63,
+                52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,
+                -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,
+                15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,-1,
+                -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,
+                41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1
+            };
+            std::vector<uint8_t> out;
+            uint32_t             val  = 0;
+            int                  bits = -8;
+            for (unsigned char c : in) {
+                if (c == '=') break;
+                if (c >= 128 || kDec[c] < 0) continue;
+                val = (val << 6) | static_cast<uint32_t>(kDec[c]);
+                bits += 6;
+                if (bits >= 0) {
+                    out.push_back(static_cast<uint8_t>((val >> bits) & 0xFFu));
+                    bits -= 8;
+                }
+            }
+            return out;
+        }
+
+        // Loads authorized ssh-ed25519 32-byte public keys from:
+        //   %LOCALAPPDATA%\erim-ftp\authorized_keys and ~/.ssh/authorized_keys
+        std::vector<erim::crypto::Key32> load_authorized_ed25519_keys() {
+            std::vector<erim::crypto::Key32> keys;
+            std::vector<std::filesystem::path> paths;
+            paths.push_back(erim::proc::get_state_directory() / "authorized_keys");
+            std::string home = erim::proc::get_env_var("USERPROFILE");
+            if (home.empty()) home = erim::proc::get_env_var("HOME");
+            if (!home.empty()) {
+                paths.push_back(std::filesystem::path(home) / ".ssh" / "authorized_keys");
+            }
+
+            for (const auto& p : paths) {
+                std::ifstream fin(p);
+                if (!fin) continue;
+                std::string line;
+                while (std::getline(fin, line)) {
+                    if (line.empty() || line[0] == '#') continue;
+                    size_t sp1 = line.find(' ');
+                    if (sp1 == std::string::npos) continue;
+                    std::string_view type(line.data(), sp1);
+                    if (type != "ssh-ed25519") continue;
+                    size_t start = line.find_first_not_of(' ', sp1);
+                    if (start == std::string::npos) continue;
+                    size_t end   = line.find_first_of(" \r\n\t", start);
+                    std::string_view b64 = (end == std::string::npos)
+                                               ? std::string_view(line).substr(start)
+                                               : std::string_view(line).substr(start, end - start);
+                    auto blob = base64_decode(b64);
+                    ByteReader br(blob.data(), blob.size());
+                    std::string ktype;
+                    std::vector<uint8_t> kbytes;
+                    if (br.get_str(ktype) && ktype == "ssh-ed25519"
+                        && br.get_bytes(kbytes) && kbytes.size() == 32) {
+                        erim::crypto::Key32 k{};
+                        std::memcpy(k.data(), kbytes.data(), 32);
+                        keys.push_back(k);
+                    }
+                }
+            }
+            return keys;
+        }
+
+        bool is_key_authorized(
+            const std::vector<erim::crypto::Key32>& auth_keys,
+            const erim::crypto::Key32& pub
+        ) noexcept {
+            for (const auto& k : auth_keys) {
+                if (erim::crypto::constant_time_eq(k, pub)) return true;
+            }
+            return false;
+        }
+
+        bool resolve_pubkey_permission(
+            const std::vector<erim::auth::UserRule>& rules,
+            std::string_view user,
+            bool& allow_write_out
+        ) {
+            for (const auto& r : rules) {
+                if (r.is_exact_user() && erim::crypto::constant_time_eq(r.username, user)) {
+                    allow_write_out = r.allow_write;
+                    return true;
+                }
+            }
+            for (const auto& r : rules) {
+                if (r.is_wildcard_pass() || r.is_anonymous()) {
+                    allow_write_out = r.allow_write;
+                    return true;
+                }
+            }
+            return false;
         }
 
         class SshTransport final {
@@ -745,6 +847,7 @@ namespace erim::server
 
         void handle_sftp_client(
             erim::net::SocketHandle cfd,
+            const std::string& peer_ip,
             const ServerConfig& cfg,
             const HostKeyPair& host_key
         ) {
@@ -991,17 +1094,85 @@ namespace erim::server
                             auth = erim::auth::authenticate_password(cfg.users, user, pass);
                         }
                     }
+                    else if (method == "publickey") {
+                        uint8_t              has_sig = 0;
+                        std::string          alg;
+                        std::vector<uint8_t> pub_blob;
+                        if (r.get_u8(has_sig) && r.get_str(alg) && r.get_bytes(pub_blob)
+                            && alg == "ssh-ed25519") {
+                            ByteReader           pbr(pub_blob.data(), pub_blob.size());
+                            std::string          kt;
+                            std::vector<uint8_t> kbytes;
+                            bool                 perm_w = false;
+                            if (pbr.get_str(kt) && kt == "ssh-ed25519"
+                                && pbr.get_bytes(kbytes) && kbytes.size() == 32
+                                && resolve_pubkey_permission(cfg.users, user, perm_w)) {
+                                erim::crypto::Key32 client_pub{};
+                                std::memcpy(client_pub.data(), kbytes.data(), 32);
+                                auto authorized = load_authorized_ed25519_keys();
+                                if (is_key_authorized(authorized, client_pub)) {
+                                    if (has_sig == 0) {
+                                        ByteWriter pkok;
+                                        pkok.put_u8(SSH_MSG_USERAUTH_PK_OK);
+                                        pkok.put_str(alg);
+                                        pkok.put_bytes(pub_blob);
+                                        if (!ssh.send_packet(pkok.data())) break;
+                                        continue;
+                                    }
+                                    std::vector<uint8_t> sig_blob;
+                                    if (r.get_bytes(sig_blob)) {
+                                        ByteReader           sbr(sig_blob.data(), sig_blob.size());
+                                        std::string          st;
+                                        std::vector<uint8_t> sbytes;
+                                        if (sbr.get_str(st) && st == "ssh-ed25519"
+                                            && sbr.get_bytes(sbytes) && sbytes.size() == 64) {
+                                            erim::crypto::Sig64 sig64{};
+                                            std::memcpy(sig64.data(), sbytes.data(), 64);
+
+                                            ByteWriter signed_data;
+                                            signed_data.put_bytes(exchange_h);
+                                            signed_data.put_u8(SSH_MSG_USERAUTH_REQUEST);
+                                            signed_data.put_str(user);
+                                            signed_data.put_str(svc);
+                                            signed_data.put_str("publickey");
+                                            signed_data.put_u8(1);
+                                            signed_data.put_str(alg);
+                                            signed_data.put_bytes(pub_blob);
+
+                                            if (erim::crypto::ed25519_verify(
+                                                    client_pub, signed_data.data(), sig64
+                                                )) {
+                                                auth.authenticated = true;
+                                                auth.allow_write   = perm_w;
+                                                auth.matched_label = user + "[ed25519]";
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     if (auth.authenticated) {
                         authed      = true;
                         session_vfs = erim::vfs::ChrootVfs(cfg.root_dir, auth.allow_write);
+                        erim::logs::append_event(
+                            "SFTP", cfg.port, peer_ip,
+                            "LOGIN OK user=" + auth.matched_label
+                                + (auth.allow_write ? " (rw)" : " (r)")
+                        );
                         uint8_t succ[1] = {SSH_MSG_USERAUTH_SUCCESS};
                         if (!ssh.send_packet(succ)) break;
                     }
                     else {
+                        if (method == "password") {
+                            erim::logs::append_event(
+                                "SFTP", cfg.port, peer_ip, "LOGIN FAIL user=" + user
+                            );
+                        }
                         ByteWriter fail;
                         fail.put_u8(SSH_MSG_USERAUTH_FAILURE);
-                        fail.put_str("password");
+                        fail.put_str("publickey,password");
                         fail.put_u8(0);
                         if (!ssh.send_packet(fail.data())) break;
                     }
@@ -1132,11 +1303,12 @@ namespace erim::server
         if (on_ready) on_ready(true, "");
 
         while (!erim::proc::is_stop_requested()) {
-            erim::net::SocketHandle cfd = erim::net::accept_with_timeout(listen_fd, 250);
+            std::string             peer_ip;
+            erim::net::SocketHandle cfd = erim::net::accept_with_timeout(listen_fd, 250, &peer_ip);
             if (cfd == erim::net::kInvalidSocket) continue;
 
-            std::thread([cfd, &cfg, host_key]() {
-                handle_sftp_client(cfd, cfg, host_key);
+            std::thread([cfd, peer_ip, &cfg, host_key]() {
+                handle_sftp_client(cfd, peer_ip, cfg, host_key);
             }).detach();
         }
 

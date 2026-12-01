@@ -13,6 +13,7 @@ namespace erim::cli
         StartServer,
         ListServers,
         StopServer,
+        ShowLogs,
         Help,
         InternalWorker
     };

@@ -1,5 +1,6 @@
 #include "ftp_server.hpp"
 
+#include "activity_log.hpp"
 #include "erim_crypto/crypto.hpp"
 #include "net_socket.hpp"
 #include "process_mgr.hpp"
@@ -171,9 +172,11 @@ namespace erim::server
 
         void handle_ftp_client(
             erim::net::SocketHandle cfd,
+            const std::string& peer_ip,
             const ServerConfig& cfg,
             erim::tls::TlsServerContext* tls_ctx
         ) {
+            const std::string_view proto = cfg.use_ftps ? "FTPS" : "FTP";
             erim::net::set_socket_timeout(cfd, 120000);
             Channel ctrl(cfd);
 
@@ -313,10 +316,19 @@ namespace erim::server
                     if (auth.authenticated) {
                         s.authenticated = true;
                         s.vfs           = erim::vfs::ChrootVfs(cfg.root_dir, auth.allow_write);
+                        erim::logs::append_event(
+                            proto, cfg.port, peer_ip,
+                            "LOGIN OK user=" + auth.matched_label
+                                + (auth.allow_write ? " (rw)" : " (r)")
+                        );
                         ctrl.send_str("230 Login successful.\r\n");
                     }
                     else {
                         s.authenticated = false;
+                        erim::logs::append_event(
+                            proto, cfg.port, peer_ip,
+                            "LOGIN FAIL user=" + s.pending_user
+                        );
                         ctrl.send_str("530 Login incorrect.\r\n");
                     }
                     continue;
@@ -513,6 +525,9 @@ namespace erim::server
                         }
                     }
                     data_ch->close();
+                    if (ok) {
+                        erim::logs::append_event(proto, cfg.port, peer_ip, "DOWNLOAD " + target);
+                    }
                     ctrl.send_str(ok ? "226 Transfer complete.\r\n" : "426 Transfer aborted.\r\n");
                 }
                 else if (cmd == "STOR" || cmd == "APPE") {
@@ -559,6 +574,9 @@ namespace erim::server
                     }
                     fout.close();
                     data_ch->close();
+                    if (ok) {
+                        erim::logs::append_event(proto, cfg.port, peer_ip, "UPLOAD " + target);
+                    }
                     ctrl.send_str(ok ? "226 Transfer complete.\r\n" : "426 Transfer aborted.\r\n");
                 }
                 else if (cmd == "DELE") {
@@ -570,6 +588,7 @@ namespace erim::server
                     std::error_code ec;
                     if (hp && std::filesystem::is_regular_file(*hp, ec)
                         && std::filesystem::remove(*hp, ec)) {
+                        erim::logs::append_event(proto, cfg.port, peer_ip, "DELETE " + arg);
                         ctrl.send_str("250 File deleted.\r\n");
                     }
                     else {
@@ -674,11 +693,12 @@ namespace erim::server
         if (on_ready) on_ready(true, "");
 
         while (!erim::proc::is_stop_requested()) {
-            erim::net::SocketHandle cfd = erim::net::accept_with_timeout(listen_fd, 250);
+            std::string             peer_ip;
+            erim::net::SocketHandle cfd = erim::net::accept_with_timeout(listen_fd, 250, &peer_ip);
             if (cfd == erim::net::kInvalidSocket) continue;
 
-            std::thread([cfd, &cfg, tls_ptr = tls_ctx.get()]() {
-                handle_ftp_client(cfd, cfg, tls_ptr);
+            std::thread([cfd, peer_ip, &cfg, tls_ptr = tls_ctx.get()]() {
+                handle_ftp_client(cfd, peer_ip, cfg, tls_ptr);
             }).detach();
         }
 

@@ -1,7 +1,10 @@
 #include "gui_app.hpp"
 
+#include "activity_log.hpp"
 #include "cli.hpp"
+#include "erim_qr/qr.hpp"
 #include "net_socket.hpp"
+#include "presets.hpp"
 #include "registry.hpp"
 #include "resource_ids.hpp"
 #include "server_launcher.hpp"
@@ -47,11 +50,26 @@ namespace erim::gui
             kIdBtnStart      = 111,
             kIdListServers   = 112,
             kIdBtnCopyUrl    = 113,
-            kIdBtnOpenFolder = 114,
-            kIdBtnRefresh    = 115,
-            kIdBtnStopOne    = 116,
-            kIdBtnStopAll    = 117
+            kIdBtnQrCode     = 114,
+            kIdBtnOpenFolder = 115,
+            kIdBtnRefresh    = 116,
+            kIdBtnStopOne    = 117,
+            kIdBtnStopAll    = 118,
+            kIdComboPresets  = 119,
+            kIdBtnSavePreset = 120,
+            kIdBtnDelPreset  = 121,
+            kIdEditLogs      = 122,
+            kIdBtnClearLogs  = 123,
+            kIdBtnTray       = 124
         };
+
+        enum TrayMenuId : UINT {
+            kMenuTrayToggle  = 4001,
+            kMenuTrayStopAll = 4002,
+            kMenuTrayExit    = 4003
+        };
+
+        constexpr UINT kMsgTrayIcon = WM_APP + 10;
 
         enum class BtnStyle {
             Primary,
@@ -69,7 +87,11 @@ namespace erim::gui
             Refresh,
             Stop,
             StopAll,
-            Plus
+            Plus,
+            Qr,
+            Star,
+            Trash,
+            Tray
         };
 
         struct BtnMeta {
@@ -274,6 +296,38 @@ namespace erim::gui
                 case BtnIcon::Plus: {
                     g.DrawLine(&pen, x + sz * 0.50f, y + sz * 0.18f, x + sz * 0.50f, y + sz * 0.82f);
                     g.DrawLine(&pen, x + sz * 0.18f, y + sz * 0.50f, x + sz * 0.82f, y + sz * 0.50f);
+                    break;
+                }
+                case BtnIcon::Qr: {
+                    g.DrawRectangle(&pen, x + sz * 0.12f, y + sz * 0.12f, sz * 0.30f, sz * 0.30f);
+                    g.DrawRectangle(&pen, x + sz * 0.58f, y + sz * 0.12f, sz * 0.30f, sz * 0.30f);
+                    g.DrawRectangle(&pen, x + sz * 0.12f, y + sz * 0.58f, sz * 0.30f, sz * 0.30f);
+                    g.FillRectangle(&brush, x + sz * 0.58f, y + sz * 0.58f, sz * 0.14f, sz * 0.14f);
+                    g.FillRectangle(&brush, x + sz * 0.74f, y + sz * 0.74f, sz * 0.14f, sz * 0.14f);
+                    break;
+                }
+                case BtnIcon::Star: {
+                    Gdiplus::PointF pts[5] = {
+                        {x + sz * 0.50f, y + sz * 0.12f},
+                        {x + sz * 0.82f, y + sz * 0.86f},
+                        {x + sz * 0.14f, y + sz * 0.40f},
+                        {x + sz * 0.86f, y + sz * 0.40f},
+                        {x + sz * 0.18f, y + sz * 0.86f}
+                    };
+                    g.DrawPolygon(&pen, pts, 5);
+                    break;
+                }
+                case BtnIcon::Trash: {
+                    g.DrawLine(&pen, x + sz * 0.16f, y + sz * 0.24f, x + sz * 0.84f, y + sz * 0.24f);
+                    g.DrawLine(&pen, x + sz * 0.36f, y + sz * 0.14f, x + sz * 0.64f, y + sz * 0.14f);
+                    g.DrawRectangle(&pen, x + sz * 0.24f, y + sz * 0.24f, sz * 0.52f, sz * 0.62f);
+                    break;
+                }
+                case BtnIcon::Tray: {
+                    g.DrawLine(&pen, x + sz * 0.50f, y + sz * 0.14f, x + sz * 0.50f, y + sz * 0.64f);
+                    g.DrawLine(&pen, x + sz * 0.30f, y + sz * 0.46f, x + sz * 0.50f, y + sz * 0.66f);
+                    g.DrawLine(&pen, x + sz * 0.70f, y + sz * 0.46f, x + sz * 0.50f, y + sz * 0.66f);
+                    g.DrawLine(&pen, x + sz * 0.16f, y + sz * 0.82f, x + sz * 0.84f, y + sz * 0.82f);
                     break;
                 }
             }
@@ -481,16 +535,168 @@ namespace erim::gui
             return DefSubclassProc(hwnd, msg, wp, lp);
         }
 
+        struct QrPopupData {
+            erim::qr::QrCode qr;
+            std::wstring     url;
+            std::wstring     subtitle;
+        };
+
+        LRESULT CALLBACK qr_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+            auto* data = reinterpret_cast<QrPopupData*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            switch (msg) {
+                case WM_CREATE: {
+                    auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+                    SetWindowLongPtrW(
+                        hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams)
+                    );
+                    BOOL     dark = TRUE;
+                    COLORREF cap  = kColBg;
+                    DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
+                    DwmSetWindowAttribute(hwnd, 35, &cap, sizeof(cap));
+                    return 0;
+                }
+                case WM_KEYDOWN:
+                    if (wp == VK_ESCAPE) {
+                        DestroyWindow(hwnd);
+                        return 0;
+                    }
+                    break;
+                case WM_PAINT: {
+                    PAINTSTRUCT ps{};
+                    HDC         hdc = BeginPaint(hwnd, &ps);
+                    RECT        rc{};
+                    GetClientRect(hwnd, &rc);
+                    int cw = rc.right - rc.left;
+                    int ch = rc.bottom - rc.top;
+
+                    Gdiplus::Graphics g(hdc);
+                    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                    g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+
+                    Gdiplus::SolidBrush bg(Gdiplus::Color(255, 15, 23, 42));
+                    g.FillRectangle(&bg, 0, 0, cw, ch);
+
+                    if (data && data->qr.size > 0) {
+                        int   pad       = 22;
+                        int   card_size = min(cw - 2 * pad, ch - 110);
+                        int   card_x    = (cw - card_size) / 2;
+                        int   card_y    = 18;
+                        Gdiplus::GraphicsPath wp_path;
+                        add_rounded_rect(
+                            wp_path, static_cast<float>(card_x), static_cast<float>(card_y),
+                            static_cast<float>(card_size), static_cast<float>(card_size), 14.0f
+                        );
+                        Gdiplus::SolidBrush wb(Gdiplus::Color(255, 255, 255, 255));
+                        g.FillPath(&wb, &wp_path);
+
+                        int quiet  = 4;
+                        int total  = data->qr.size + quiet * 2;
+                        int cell   = max(2, (card_size - 20) / total);
+                        int qr_px  = cell * data->qr.size;
+                        int ox     = card_x + (card_size - qr_px) / 2;
+                        int oy     = card_y + (card_size - qr_px) / 2;
+
+                        Gdiplus::SolidBrush dark_br(Gdiplus::Color(255, 15, 23, 42));
+                        g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
+                        for (int y = 0; y < data->qr.size; ++y) {
+                            for (int x = 0; x < data->qr.size; ++x) {
+                                if (data->qr.at(x, y)) {
+                                    g.FillRectangle(&dark_br, ox + x * cell, oy + y * cell, cell, cell);
+                                }
+                            }
+                        }
+                        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+
+                        Gdiplus::FontFamily ff(L"Segoe UI");
+                        Gdiplus::Font f_url(&ff, 10.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
+                        Gdiplus::Font f_sub(&ff, 8.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
+                        Gdiplus::StringFormat sf;
+                        sf.SetAlignment(Gdiplus::StringAlignmentCenter);
+
+                        Gdiplus::SolidBrush cyan_br(Gdiplus::Color(255, 56, 189, 248));
+                        Gdiplus::SolidBrush muted_br(Gdiplus::Color(255, 148, 163, 184));
+                        Gdiplus::RectF r1(
+                            12.0f, static_cast<float>(card_y + card_size + 14),
+                            static_cast<float>(cw - 24), 26.0f
+                        );
+                        Gdiplus::RectF r2(
+                            12.0f, static_cast<float>(card_y + card_size + 42),
+                            static_cast<float>(cw - 24), 24.0f
+                        );
+                        g.DrawString(data->url.c_str(), -1, &f_url, r1, &sf, &cyan_br);
+                        g.DrawString(data->subtitle.c_str(), -1, &f_sub, r2, &sf, &muted_br);
+                    }
+                    EndPaint(hwnd, &ps);
+                    return 0;
+                }
+                case WM_DESTROY:
+                    delete data;
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    return 0;
+                default:
+                    break;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+
+        void show_qr_popup(HWND owner, const std::string& url, const std::wstring& subtitle) {
+            static bool registered = false;
+            HINSTANCE   hinst      = GetModuleHandleW(nullptr);
+            const wchar_t* kCls    = L"ErimFtpQrPopupClass";
+            if (!registered) {
+                WNDCLASSEXW wc{};
+                wc.cbSize        = sizeof(wc);
+                wc.lpfnWndProc   = qr_popup_proc;
+                wc.hInstance     = hinst;
+                wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
+                wc.lpszClassName = kCls;
+                wc.hIcon         = static_cast<HICON>(LoadImageW(
+                    hinst, MAKEINTRESOURCEW(IDI_ERIM_APP_ICON), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR
+                ));
+                if (RegisterClassExW(&wc)) registered = true;
+            }
+
+            auto* data     = new QrPopupData{};
+            data->qr       = erim::qr::encode_text(url);
+            data->url      = utf8_to_wide(url);
+            data->subtitle = subtitle;
+
+            UINT dpi = GetDpiForWindow(owner);
+            int  w   = MulDiv(360, static_cast<int>(dpi), 96);
+            int  h   = MulDiv(435, static_cast<int>(dpi), 96);
+            RECT orc{};
+            GetWindowRect(owner, &orc);
+            int px = orc.left + ((orc.right - orc.left) - w) / 2;
+            int py = orc.top + ((orc.bottom - orc.top) - h) / 2;
+
+            HWND pop = CreateWindowExW(
+                WS_EX_DLGMODALFRAME,
+                kCls,
+                L"QR Code — Conectar via Celular",
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                px, py, w, h,
+                owner, nullptr, hinst, data
+            );
+            if (!pop) {
+                delete data;
+            }
+        }
+
         struct AppState {
             HWND hwnd{nullptr};
             UINT dpi{96};
 
-            HFONT  font_ui{nullptr};
-            HFONT  font_bold{nullptr};
-            HBRUSH br_bg{nullptr};
-            HBRUSH br_card{nullptr};
-            HBRUSH br_input{nullptr};
+            HFONT      font_ui{nullptr};
+            HFONT      font_bold{nullptr};
+            HFONT      font_mono{nullptr};
+            HBRUSH     br_bg{nullptr};
+            HBRUSH     br_card{nullptr};
+            HBRUSH     br_input{nullptr};
             HIMAGELIST img_list{nullptr};
+            HICON      tray_icon{nullptr};
+            bool       tray_added{false};
+
+            HWND btn_tray{nullptr};
 
             HWND lbl_dir{nullptr};
             HWND edit_dir{nullptr};
@@ -512,25 +718,36 @@ namespace erim::gui
             HWND combo_mode{nullptr};
             HWND lbl_port{nullptr};
             HWND edit_port{nullptr};
+            HWND lbl_presets{nullptr};
+            HWND combo_presets{nullptr};
+            HWND btn_save_preset{nullptr};
+            HWND btn_del_preset{nullptr};
             HWND btn_start{nullptr};
 
             HWND list_servers{nullptr};
             HWND btn_copy_url{nullptr};
+            HWND btn_qr_code{nullptr};
             HWND btn_open_folder{nullptr};
             HWND btn_refresh{nullptr};
             HWND btn_stop_one{nullptr};
             HWND btn_stop_all{nullptr};
 
+            HWND edit_logs{nullptr};
+            HWND btn_clear_logs{nullptr};
+
             // Cached card & input frame rects for clean GDI+ painting
-            RECT rc_card1{};
-            RECT rc_card2{};
-            RECT rc_status{};
+            RECT              rc_card1{};
+            RECT              rc_card2{};
+            RECT              rc_card3{};
+            RECT              rc_status{};
             std::vector<RECT> input_frames;
 
-            std::string                          lan_ip{"127.0.0.1"};
-            std::wstring                         status_msg{L"Pronto. Configure acima e clique em Iniciar Servidor."};
-            bool                                 status_is_error{false};
-            std::vector<erim::reg::ServerRecord> records;
+            std::string                             lan_ip{"127.0.0.1"};
+            std::wstring                            status_msg{L"Pronto. Configure acima e clique em Iniciar Servidor."};
+            bool                                    status_is_error{false};
+            std::vector<erim::reg::ServerRecord>    records;
+            std::vector<erim::presets::ServerPreset> presets;
+            std::string                             last_log_snapshot;
 
             int sc(int px) const noexcept {
                 return MulDiv(px, static_cast<int>(dpi), 96);
@@ -561,6 +778,11 @@ namespace erim::gui
                 };
                 font_ui   = make_font(9, FW_NORMAL);
                 font_bold = make_font(9, FW_SEMIBOLD);
+                font_mono = CreateFontW(
+                    -MulDiv(9, static_cast<int>(dpi), 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                    CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas"
+                );
 
                 br_bg    = CreateSolidBrush(kColBg);
                 br_card  = CreateSolidBrush(kColCard);
@@ -578,15 +800,59 @@ namespace erim::gui
             }
 
             void destroy_resources() {
+                remove_tray_icon();
+                if (tray_icon) DestroyIcon(tray_icon);
                 if (font_ui) DeleteObject(font_ui);
                 if (font_bold) DeleteObject(font_bold);
+                if (font_mono) DeleteObject(font_mono);
                 if (br_bg) DeleteObject(br_bg);
                 if (br_card) DeleteObject(br_card);
                 if (br_input) DeleteObject(br_input);
                 if (img_list) ImageList_Destroy(img_list);
-                font_ui = font_bold = nullptr;
+                tray_icon = nullptr;
+                font_ui = font_bold = font_mono = nullptr;
                 br_bg = br_card = br_input = nullptr;
                 img_list                   = nullptr;
+            }
+
+            void add_tray_icon(HINSTANCE hinst) {
+                tray_icon = static_cast<HICON>(LoadImageW(
+                    hinst, MAKEINTRESOURCEW(IDI_ERIM_APP_ICON), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR
+                ));
+                NOTIFYICONDATAW nid{};
+                nid.cbSize           = sizeof(nid);
+                nid.hWnd             = hwnd;
+                nid.uID              = 1;
+                nid.uFlags           = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+                nid.uCallbackMessage = kMsgTrayIcon;
+                nid.hIcon            = tray_icon ? tray_icon : LoadIconW(nullptr, IDI_APPLICATION);
+                wcscpy_s(nid.szTip, L"erim-ftp-gui");
+                if (Shell_NotifyIconW(NIM_ADD, &nid)) {
+                    tray_added = true;
+                }
+            }
+
+            void update_tray_tooltip() {
+                if (!tray_added) return;
+                NOTIFYICONDATAW nid{};
+                nid.cbSize = sizeof(nid);
+                nid.hWnd   = hwnd;
+                nid.uID    = 1;
+                nid.uFlags = NIF_TIP;
+                std::wstring tip = L"erim-ftp-gui — " + std::to_wstring(records.size())
+                                 + L" servidor(es) ativo(s)";
+                wcsncpy_s(nid.szTip, tip.c_str(), _TRUNCATE);
+                Shell_NotifyIconW(NIM_MODIFY, &nid);
+            }
+
+            void remove_tray_icon() {
+                if (!tray_added) return;
+                NOTIFYICONDATAW nid{};
+                nid.cbSize = sizeof(nid);
+                nid.hWnd   = hwnd;
+                nid.uID    = 1;
+                Shell_NotifyIconW(NIM_DELETE, &nid);
+                tray_added = false;
             }
 
             HWND add_custom_btn(
@@ -623,6 +889,10 @@ namespace erim::gui
                     }
                     return h;
                 };
+
+                btn_tray = add_custom_btn(
+                    hinst, L"Bandeja", kIdBtnTray, BtnStyle::Neutral, BtnIcon::Tray
+                );
 
                 lbl_dir = add(L"STATIC", L"Pasta", SS_LEFT | SS_CENTERIMAGE, 0, 0, font_bold);
                 std::wstring    default_dir = L"D:\\Downloads";
@@ -699,6 +969,19 @@ namespace erim::gui
                     ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP, 0, kIdEditPort, font_ui
                 );
 
+                lbl_presets = add(L"STATIC", L"Favoritos", SS_LEFT | SS_CENTERIMAGE, 0, 0, font_bold);
+                combo_presets = add(
+                    L"COMBOBOX", L"",
+                    CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 0, kIdComboPresets, font_ui
+                );
+                SetWindowTheme(combo_presets, L"DarkMode_CFD", nullptr);
+                btn_save_preset = add_custom_btn(
+                    hinst, L"Salvar", kIdBtnSavePreset, BtnStyle::Neutral, BtnIcon::Star
+                );
+                btn_del_preset = add_custom_btn(
+                    hinst, L"", kIdBtnDelPreset, BtnStyle::Danger, BtnIcon::Trash
+                );
+
                 btn_start = add_custom_btn(
                     hinst, L"Iniciar Servidor", kIdBtnStart, BtnStyle::Primary, BtnIcon::Play
                 );
@@ -749,6 +1032,9 @@ namespace erim::gui
                 btn_copy_url = add_custom_btn(
                     hinst, L"Copiar URL", kIdBtnCopyUrl, BtnStyle::Neutral, BtnIcon::Copy
                 );
+                btn_qr_code = add_custom_btn(
+                    hinst, L"QR Code", kIdBtnQrCode, BtnStyle::Neutral, BtnIcon::Qr
+                );
                 btn_open_folder = add_custom_btn(
                     hinst, L"Abrir Pasta", kIdBtnOpenFolder, BtnStyle::Neutral, BtnIcon::FolderOpen
                 );
@@ -761,6 +1047,19 @@ namespace erim::gui
                 btn_stop_all = add_custom_btn(
                     hinst, L"Parar Todos", kIdBtnStopAll, BtnStyle::Danger, BtnIcon::StopAll
                 );
+
+                edit_logs = add(
+                    L"EDIT", L"",
+                    ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL,
+                    0, kIdEditLogs, font_mono
+                );
+                SetWindowTheme(edit_logs, L"DarkMode_Explorer", nullptr);
+                btn_clear_logs = add_custom_btn(
+                    hinst, L"Limpar Logs", kIdBtnClearLogs, BtnStyle::Neutral, BtnIcon::Trash
+                );
+
+                add_tray_icon(hinst);
+                reload_presets_combo();
             }
 
             void place_edit_with_frame(HWND edit, int x, int y, int w, int h) {
@@ -783,7 +1082,11 @@ namespace erim::gui
 
                 rc_status = RECT{0, client_h - sb_h, client_w, client_h};
 
-                // Card 1: Novo Servidor (4 rows: Pasta, Contas, Quick-Add, Modo/Porta/Start)
+                // Header tray button (rightmost)
+                int tray_w = sc(96);
+                MoveWindow(btn_tray, client_w - m - tray_w, sc(22), tray_w, sc(28), TRUE);
+
+                // Card 1: Novo Servidor (4 rows: Pasta, Contas, Quick-Add, Modo/Porta/Favoritos/Start)
                 int g1_y = sc(74);
                 int g1_h = sc(206);
                 int g_w  = client_w - 2 * m;
@@ -833,47 +1136,79 @@ namespace erim::gui
                 MoveWindow(combo_add_perm, cx, r3_y + sc(2), perm_w, sc(120), TRUE);
                 MoveWindow(btn_add_rule, x_end - bw, r3_y, bw, row_h, TRUE);
 
-                // Row 4: Modo + Porta + Iniciar Servidor
+                // Row 4: Modo + Porta + Favoritos + Salvar/Del + Iniciar Servidor
                 int r4_y    = r3_y + row_h + gap;
-                int start_w = sc(168);
+                int start_w = sc(160);
                 cx          = x0;
                 MoveWindow(lbl_mode, cx, r4_y, lw, row_h, TRUE);
                 cx += lw + sc(6);
-                MoveWindow(combo_mode, cx, r4_y + sc(2), sc(96), sc(140), TRUE);
-                cx += sc(96) + sc(18);
-                MoveWindow(lbl_port, cx, r4_y, sc(46), row_h, TRUE);
-                cx += sc(46) + sc(6);
-                place_edit_with_frame(edit_port, cx, r4_y, sc(88), row_h);
+                MoveWindow(combo_mode, cx, r4_y + sc(2), sc(78), sc(140), TRUE);
+                cx += sc(78) + sc(14);
+                MoveWindow(lbl_port, cx, r4_y, sc(42), row_h, TRUE);
+                cx += sc(42) + sc(4);
+                place_edit_with_frame(edit_port, cx, r4_y, sc(70), row_h);
+                cx += sc(70) + sc(14);
+
+                int save_w = sc(78);
+                int del_w  = sc(32);
+                int fav_l  = sc(64);
+                MoveWindow(lbl_presets, cx, r4_y, fav_l, row_h, TRUE);
+                cx += fav_l + sc(4);
+                int fav_w = max(sc(96), x_end - start_w - sc(12) - del_w - sc(6) - save_w - sc(6) - cx);
+                MoveWindow(combo_presets, cx, r4_y + sc(2), fav_w, sc(160), TRUE);
+                cx += fav_w + sc(6);
+                MoveWindow(btn_save_preset, cx, r4_y, save_w, row_h, TRUE);
+                cx += save_w + sc(6);
+                MoveWindow(btn_del_preset, cx, r4_y, del_w, row_h, TRUE);
+
                 MoveWindow(btn_start, x_end - start_w, r4_y - sc(1), start_w, row_h + sc(2), TRUE);
 
-                // Card 2: Servidores Ativos
-                int g2_y = g1_y + g1_h + sc(14);
-                int g2_h = max(sc(190), client_h - sb_h - g2_y - sc(14));
-                rc_card2 = RECT{m, g2_y, m + g_w, g2_y + g2_h};
+                // Card 2 (Servidores Ativos) & Card 3 (Logs em Tempo Real)
+                int g2_y      = g1_y + g1_h + sc(14);
+                int rem_h     = max(sc(290), client_h - sb_h - g2_y - sc(14));
+                int g3_h      = clamp_log_h(rem_h);
+                int g2_h      = max(sc(165), rem_h - g3_h - sc(12));
+                rc_card2      = RECT{m, g2_y, m + g_w, g2_y + g2_h};
 
                 int btn_h = sc(32);
                 int lv_y  = g2_y + sc(40);
-                int lv_h  = max(sc(96), g2_h - sc(40) - btn_h - sc(24));
+                int lv_h  = max(sc(76), g2_h - sc(40) - btn_h - sc(22));
                 MoveWindow(list_servers, x0, lv_y, x_end - x0, lv_h, TRUE);
 
                 // Action buttons row
-                int act_y = lv_y + lv_h + sc(12);
+                int act_y = lv_y + lv_h + sc(10);
                 int bx    = x0;
-                MoveWindow(btn_copy_url, bx, act_y, sc(112), btn_h, TRUE);
-                bx += sc(112) + sc(8);
-                MoveWindow(btn_open_folder, bx, act_y, sc(112), btn_h, TRUE);
-                bx += sc(112) + sc(8);
-                MoveWindow(btn_refresh, bx, act_y, sc(102), btn_h, TRUE);
+                MoveWindow(btn_copy_url, bx, act_y, sc(104), btn_h, TRUE);
+                bx += sc(104) + sc(8);
+                MoveWindow(btn_qr_code, bx, act_y, sc(96), btn_h, TRUE);
+                bx += sc(96) + sc(8);
+                MoveWindow(btn_open_folder, bx, act_y, sc(104), btn_h, TRUE);
+                bx += sc(104) + sc(8);
+                MoveWindow(btn_refresh, bx, act_y, sc(96), btn_h, TRUE);
 
-                int stop_all_w = sc(116);
-                int stop_one_w = sc(152);
+                int stop_all_w = sc(112);
+                int stop_one_w = sc(146);
                 MoveWindow(btn_stop_all, x_end - stop_all_w, act_y, stop_all_w, btn_h, TRUE);
                 MoveWindow(
                     btn_stop_one, x_end - stop_all_w - sc(8) - stop_one_w,
                     act_y, stop_one_w, btn_h, TRUE
                 );
 
+                // Card 3: Logs em Tempo Real
+                int g3_y = g2_y + g2_h + sc(12);
+                rc_card3 = RECT{m, g3_y, m + g_w, g3_y + g3_h};
+                int clr_w = sc(110);
+                MoveWindow(btn_clear_logs, x_end - clr_w, g3_y + sc(8), clr_w, sc(24), TRUE);
+                int log_y = g3_y + sc(38);
+                int log_h = max(sc(48), g3_h - sc(48));
+                MoveWindow(edit_logs, x0, log_y, x_end - x0, log_h, TRUE);
+
                 InvalidateRect(hwnd, nullptr, TRUE);
+            }
+
+            int clamp_log_h(int rem_h) const noexcept {
+                int desired = rem_h * 34 / 100;
+                return max(sc(110), min(sc(180), desired));
             }
 
             void paint_window(HDC hdc) {
@@ -946,9 +1281,10 @@ namespace erim::gui
 
                 float pill_h  = static_cast<float>(sc(28));
                 float pill_y  = static_cast<float>(sc(22));
+                float tray_w  = static_cast<float>(sc(96));
                 float lan_w   = static_cast<float>(sc(168));
                 float act_w   = static_cast<float>(sc(112));
-                float lan_x   = static_cast<float>(cw) - m - lan_w;
+                float lan_x   = static_cast<float>(cw) - m - tray_w - static_cast<float>(sc(10)) - lan_w;
                 float act_x   = lan_x - static_cast<float>(sc(10)) - act_w;
 
                 std::wstring lan_txt = L"LAN  " + utf8_to_wide(lan_ip);
@@ -1009,6 +1345,7 @@ namespace erim::gui
 
                 draw_card(rc_card1, L"Novo Servidor", L"Configure e inicie em segundo plano", Gdiplus::Color(255, 56, 189, 248));
                 draw_card(rc_card2, L"Servidores Ativos", L"sincronizado em tempo real com erim-ftp-cli", Gdiplus::Color(255, 52, 211, 153));
+                draw_card(rc_card3, L"Atividade", L"conexoes e transferencias em tempo real", Gdiplus::Color(255, 167, 139, 250));
 
                 // Rounded input frames
                 Gdiplus::SolidBrush in_bg(Gdiplus::Color(255, 11, 18, 32));
@@ -1027,18 +1364,22 @@ namespace erim::gui
                     g.DrawPath(&in_bd, &ip);
                 }
 
-                // Subtle border around ListView
-                RECT lv_rc{};
-                GetWindowRect(list_servers, &lv_rc);
-                MapWindowPoints(nullptr, hwnd, reinterpret_cast<LPPOINT>(&lv_rc), 2);
-                Gdiplus::Pen lv_pen(Gdiplus::Color(255, 39, 52, 73), 1.0f);
-                g.DrawRectangle(
-                    &lv_pen,
-                    static_cast<int>(lv_rc.left - 1),
-                    static_cast<int>(lv_rc.top - 1),
-                    static_cast<int>((lv_rc.right - lv_rc.left) + 1),
-                    static_cast<int>((lv_rc.bottom - lv_rc.top) + 1)
-                );
+                // Subtle border around ListView & Logs box
+                auto draw_ctrl_border = [&](HWND ctrl) {
+                    RECT cr{};
+                    GetWindowRect(ctrl, &cr);
+                    MapWindowPoints(nullptr, hwnd, reinterpret_cast<LPPOINT>(&cr), 2);
+                    Gdiplus::Pen bp(Gdiplus::Color(255, 39, 52, 73), 1.0f);
+                    g.DrawRectangle(
+                        &bp,
+                        static_cast<int>(cr.left - 1),
+                        static_cast<int>(cr.top - 1),
+                        static_cast<int>((cr.right - cr.left) + 1),
+                        static_cast<int>((cr.bottom - cr.top) + 1)
+                    );
+                };
+                draw_ctrl_border(list_servers);
+                draw_ctrl_border(edit_logs);
 
                 // Custom bottom status bar
                 Gdiplus::SolidBrush sb_bg(Gdiplus::Color(255, 11, 18, 32));
@@ -1113,8 +1454,11 @@ namespace erim::gui
                 g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
                 g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
 
-                // Card background behind rounded corners (oversize by 1px to avoid AA seam)
-                Gdiplus::SolidBrush card_bg(Gdiplus::Color(255, 22, 32, 50));
+                // Background behind rounded corners (oversize by 1px to avoid AA seam)
+                Gdiplus::Color bg_behind = (btn == btn_tray)
+                                               ? Gdiplus::Color(255, 15, 23, 42)
+                                               : Gdiplus::Color(255, 22, 32, 50);
+                Gdiplus::SolidBrush card_bg(bg_behind);
                 g.FillRectangle(&card_bg, -1, -1, w + 2, h + 2);
 
                 std::wstring text = get_window_text(btn);
@@ -1211,13 +1555,15 @@ namespace erim::gui
                         ico_col = Gdiplus::Color(255, 56, 189, 248);
                     }
 
-                    // Measure text to center icon + text cleanly
+                    // Measure text to center icon + text cleanly (supports icon-only buttons)
                     Gdiplus::RectF bounds;
-                    g.MeasureString(text.c_str(), -1, &f_btn, Gdiplus::PointF(0, 0), &bounds);
+                    if (!text.empty()) {
+                        g.MeasureString(text.c_str(), -1, &f_btn, Gdiplus::PointF(0, 0), &bounds);
+                    }
                     float ico_sz  = (ico == BtnIcon::None) ? 0.0f : static_cast<float>(sc(14));
-                    float ico_gap = (ico == BtnIcon::None) ? 0.0f : static_cast<float>(sc(6));
-                    float total_w = ico_sz + ico_gap + bounds.Width;
-                    float start_x = max(static_cast<float>(sc(8)), (static_cast<float>(w) - total_w) * 0.5f);
+                    float ico_gap = (ico == BtnIcon::None || text.empty()) ? 0.0f : static_cast<float>(sc(6));
+                    float total_w = ico_sz + ico_gap + (text.empty() ? 0.0f : bounds.Width);
+                    float start_x = max(static_cast<float>(sc(4)), (static_cast<float>(w) - total_w) * 0.5f);
 
                     if (ico != BtnIcon::None) {
                         draw_vector_icon(
@@ -1225,14 +1571,16 @@ namespace erim::gui
                         );
                     }
 
-                    Gdiplus::StringFormat sf;
-                    sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-                    Gdiplus::SolidBrush tbr(txt_col);
-                    Gdiplus::RectF tr(
-                        start_x + ico_sz + ico_gap, 0.0f,
-                        static_cast<float>(w) - (start_x + ico_sz + ico_gap), static_cast<float>(h)
-                    );
-                    g.DrawString(text.c_str(), -1, &f_btn, tr, &sf, &tbr);
+                    if (!text.empty()) {
+                        Gdiplus::StringFormat sf;
+                        sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+                        Gdiplus::SolidBrush tbr(txt_col);
+                        Gdiplus::RectF tr(
+                            start_x + ico_sz + ico_gap, 0.0f,
+                            static_cast<float>(w) - (start_x + ico_sz + ico_gap), static_cast<float>(h)
+                        );
+                        g.DrawString(text.c_str(), -1, &f_btn, tr, &sf, &tbr);
+                    }
                 }
 
                 BitBlt(dis->hDC, dis->rcItem.left, dis->rcItem.top, w, h, mem_dc, 0, 0, SRCCOPY);
@@ -1303,13 +1651,156 @@ namespace erim::gui
                 InvalidateRect(list_servers, nullptr, FALSE);
 
                 if (prev_count != records.size()) {
-                    RECT hdr_rc{0, 0, 2000, sc(70)};
+                    RECT hdr_rc{0, 0, 3000, sc(70)};
                     InvalidateRect(hwnd, &hdr_rc, FALSE);
+                    update_tray_tooltip();
                 }
 
+                refresh_logs();
+
                 if (update_status_msg) {
-                    set_status(L"Lista de servidores atualizada.");
+                    set_status(L"Lista de servidores e logs atualizados.");
                 }
+            }
+
+            void reload_presets_combo() {
+                presets = erim::presets::load_presets();
+                SendMessageW(combo_presets, CB_RESETCONTENT, 0, 0);
+                SendMessageW(
+                    combo_presets, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"(selecionar)")
+                );
+                for (const auto& p : presets) {
+                    std::wstring wn = utf8_to_wide(p.name);
+                    SendMessageW(combo_presets, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wn.c_str()));
+                }
+                SendMessageW(combo_presets, CB_SETCURSEL, 0, 0);
+            }
+
+            void on_preset_selected() {
+                int idx = static_cast<int>(SendMessageW(combo_presets, CB_GETCURSEL, 0, 0));
+                if (idx <= 0 || static_cast<size_t>(idx - 1) >= presets.size()) return;
+                const auto& p = presets[static_cast<size_t>(idx - 1)];
+                SetWindowTextW(edit_dir, utf8_to_wide(p.dir).c_str());
+                SetWindowTextW(edit_users_spec, utf8_to_wide(p.users_spec).c_str());
+                int m = (p.mode == "ftps") ? 1 : (p.mode == "sftp" ? 2 : 0);
+                SendMessageW(combo_mode, CB_SETCURSEL, static_cast<WPARAM>(m), 0);
+                SetWindowTextW(edit_port, std::to_wstring(p.port).c_str());
+                set_status(L"Favorito carregado: " + utf8_to_wide(p.name));
+            }
+
+            void on_save_preset() {
+                std::wstring wdir  = get_window_text(edit_dir);
+                std::wstring wspec = get_window_text(edit_users_spec);
+                std::wstring wport = get_window_text(edit_port);
+
+                int         m_idx = static_cast<int>(SendMessageW(combo_mode, CB_GETCURSEL, 0, 0));
+                std::string mode  = (m_idx == 1) ? "ftps" : (m_idx == 2 ? "sftp" : "ftp");
+
+                uint16_t port = (m_idx == 2) ? 2222 : 2121;
+                try {
+                    unsigned long p = std::stoul(wport);
+                    if (p >= 1 && p <= 65535) port = static_cast<uint16_t>(p);
+                }
+                catch (...) {}
+
+                std::filesystem::path dp(wdir);
+                std::string           folder_name = wide_to_utf8(dp.filename().wstring());
+                if (folder_name.empty()) folder_name = wide_to_utf8(wdir);
+
+                erim::presets::ServerPreset pr;
+                pr.name       = folder_name + " (" + mode + ":" + std::to_string(port) + ")";
+                pr.dir        = wide_to_utf8(wdir);
+                pr.users_spec = wide_to_utf8(wspec);
+                pr.mode       = mode;
+                pr.port       = port;
+                erim::presets::save_preset(pr);
+
+                reload_presets_combo();
+                set_status(L"Favorito salvo: " + utf8_to_wide(pr.name));
+            }
+
+            void on_delete_preset() {
+                int idx = static_cast<int>(SendMessageW(combo_presets, CB_GETCURSEL, 0, 0));
+                if (idx <= 0 || static_cast<size_t>(idx - 1) >= presets.size()) {
+                    set_status(L"Selecione um favorito para excluir.", true);
+                    return;
+                }
+                std::string name = presets[static_cast<size_t>(idx - 1)].name;
+                erim::presets::delete_preset(name);
+                reload_presets_combo();
+                set_status(L"Favorito removido: " + utf8_to_wide(name));
+            }
+
+            void on_qr_code() {
+                auto sel = get_selected_record();
+                if (!sel) {
+                    set_status(L"Selecione um servidor na lista para gerar o QR Code.", true);
+                    return;
+                }
+                std::string  url = sel->mode + "://" + lan_ip + ":" + std::to_string(sel->port);
+                std::wstring sub = L"Contas: " + utf8_to_wide(sel->users_summary);
+                show_qr_popup(hwnd, url, sub);
+                set_status(L"QR Code exibido para " + utf8_to_wide(url));
+            }
+
+            void refresh_logs() {
+                auto        lines = erim::logs::read_recent_lines(80);
+                std::string joined;
+                if (lines.empty()) {
+                    joined = "Aguardando conexoes e transferencias...";
+                }
+                else {
+                    for (size_t i = 0; i < lines.size(); ++i) {
+                        if (i > 0) joined += "\r\n";
+                        joined += lines[i];
+                    }
+                }
+                if (joined == last_log_snapshot) return;
+                last_log_snapshot = joined;
+                std::wstring wtxt = utf8_to_wide(joined);
+                SetWindowTextW(edit_logs, wtxt.c_str());
+                int len = GetWindowTextLengthW(edit_logs);
+                SendMessageW(edit_logs, EM_SETSEL, static_cast<WPARAM>(len), static_cast<LPARAM>(len));
+                SendMessageW(edit_logs, EM_SCROLLCARET, 0, 0);
+            }
+
+            void on_clear_logs() {
+                erim::logs::clear_logs();
+                last_log_snapshot.clear();
+                refresh_logs();
+                set_status(L"Historico de logs limpo.");
+            }
+
+            void on_hide_to_tray() {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+
+            void toggle_visibility_from_tray() {
+                if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
+                    ShowWindow(hwnd, SW_HIDE);
+                }
+                else {
+                    ShowWindow(hwnd, SW_RESTORE);
+                    SetForegroundWindow(hwnd);
+                }
+            }
+
+            void show_tray_menu() {
+                HMENU menu = CreatePopupMenu();
+                if (!menu) return;
+                AppendMenuW(
+                    menu, MF_STRING, kMenuTrayToggle,
+                    IsWindowVisible(hwnd) ? L"Ocultar erim-ftp-gui" : L"Abrir erim-ftp-gui"
+                );
+                AppendMenuW(menu, MF_STRING, kMenuTrayStopAll, L"Parar Todos os Servidores");
+                AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(menu, MF_STRING, kMenuTrayExit, L"Sair");
+
+                POINT pt{};
+                GetCursorPos(&pt);
+                SetForegroundWindow(hwnd);
+                TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+                DestroyMenu(menu);
             }
 
             void on_mode_changed() {
@@ -1532,7 +2023,13 @@ namespace erim::gui
 
                 case WM_CTLCOLORSTATIC:
                     if (st) {
-                        HDC hdc = reinterpret_cast<HDC>(wp);
+                        HDC  hdc  = reinterpret_cast<HDC>(wp);
+                        HWND ctrl = reinterpret_cast<HWND>(lp);
+                        if (ctrl == st->edit_logs) {
+                            SetTextColor(hdc, RGB(203, 213, 225));
+                            SetBkColor(hdc, kColInput);
+                            return reinterpret_cast<LRESULT>(st->br_input);
+                        }
                         SetTextColor(hdc, kColMuted);
                         SetBkColor(hdc, kColCard);
                         return reinterpret_cast<LRESULT>(st->br_card);
@@ -1556,10 +2053,21 @@ namespace erim::gui
                 case WM_GETMINMAXINFO: {
                     auto* mmi             = reinterpret_cast<MINMAXINFO*>(lp);
                     UINT  dpi             = st ? st->dpi : 96;
-                    mmi->ptMinTrackSize.x = MulDiv(840, static_cast<int>(dpi), 96);
-                    mmi->ptMinTrackSize.y = MulDiv(580, static_cast<int>(dpi), 96);
+                    mmi->ptMinTrackSize.x = MulDiv(900, static_cast<int>(dpi), 96);
+                    mmi->ptMinTrackSize.y = MulDiv(660, static_cast<int>(dpi), 96);
                     return 0;
                 }
+                case kMsgTrayIcon:
+                    if (st) {
+                        if (lp == WM_LBUTTONDBLCLK) {
+                            st->toggle_visibility_from_tray();
+                        }
+                        else if (lp == WM_RBUTTONUP) {
+                            st->show_tray_menu();
+                        }
+                    }
+                    return 0;
+
                 case WM_TIMER:
                     if (st && wp == kTimerRefresh) {
                         st->refresh_list(false);
@@ -1574,12 +2082,21 @@ namespace erim::gui
                     else if (id == kIdBtnClearUsers && code == BN_CLICKED) st->on_clear_users();
                     else if (id == kIdBtnAddRule && code == BN_CLICKED) st->on_add_rule();
                     else if (id == kIdComboMode && code == CBN_SELCHANGE) st->on_mode_changed();
+                    else if (id == kIdComboPresets && code == CBN_SELCHANGE) st->on_preset_selected();
+                    else if (id == kIdBtnSavePreset && code == BN_CLICKED) st->on_save_preset();
+                    else if (id == kIdBtnDelPreset && code == BN_CLICKED) st->on_delete_preset();
                     else if (id == kIdBtnStart && code == BN_CLICKED) st->on_start_server();
                     else if (id == kIdBtnCopyUrl && code == BN_CLICKED) st->on_copy_url();
+                    else if (id == kIdBtnQrCode && code == BN_CLICKED) st->on_qr_code();
                     else if (id == kIdBtnOpenFolder && code == BN_CLICKED) st->on_open_folder();
                     else if (id == kIdBtnRefresh && code == BN_CLICKED) st->refresh_list(true);
                     else if (id == kIdBtnStopOne && code == BN_CLICKED) st->on_stop_selected();
                     else if (id == kIdBtnStopAll && code == BN_CLICKED) st->on_stop_all();
+                    else if (id == kIdBtnClearLogs && code == BN_CLICKED) st->on_clear_logs();
+                    else if (id == kIdBtnTray && code == BN_CLICKED) st->on_hide_to_tray();
+                    else if (id == static_cast<int>(kMenuTrayToggle)) st->toggle_visibility_from_tray();
+                    else if (id == static_cast<int>(kMenuTrayStopAll)) st->on_stop_all();
+                    else if (id == static_cast<int>(kMenuTrayExit)) DestroyWindow(hwnd);
                     return 0;
                 }
                 case WM_NOTIFY: {
@@ -1726,8 +2243,8 @@ namespace erim::gui
         UINT sys_dpi = GetDpiForSystem();
         int  scr_w   = GetSystemMetrics(SM_CXSCREEN);
         int  scr_h   = GetSystemMetrics(SM_CYSCREEN);
-        int  init_w  = min(scr_w - 40, MulDiv(960, static_cast<int>(sys_dpi), 96));
-        int  init_h  = min(scr_h - 60, MulDiv(670, static_cast<int>(sys_dpi), 96));
+        int  init_w  = min(scr_w - 40, MulDiv(980, static_cast<int>(sys_dpi), 96));
+        int  init_h  = min(scr_h - 60, MulDiv(770, static_cast<int>(sys_dpi), 96));
         int  pos_x   = max(0, (scr_w - init_w) / 2);
         int  pos_y   = max(0, (scr_h - init_h) / 2);
 

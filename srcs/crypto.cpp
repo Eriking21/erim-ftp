@@ -217,9 +217,17 @@ namespace erim::crypto
         constexpr gf kGf0  = {0};
         constexpr gf kGf1  = {1};
         constexpr gf k121665 = {0xDB41, 1};
+        constexpr gf kD    = {
+            0x78a3, 0x1359, 0x4dca, 0x75eb, 0xd8ab, 0x4141, 0x0a4d, 0x0070,
+            0xe898, 0x7779, 0x4079, 0x8cc7, 0xfe73, 0x2b6f, 0x6cee, 0x5203
+        };
         constexpr gf kD2   = {
             0xf159, 0x26b2, 0x9b94, 0xebd6, 0xb156, 0x8283, 0x149a, 0x00e0,
             0xd130, 0xeef3, 0x80f2, 0x198e, 0xfce7, 0x56df, 0xd9dc, 0x2406
+        };
+        constexpr gf kI    = {
+            0xa0b0, 0x4a0e, 0x1b27, 0xc4ee, 0xe478, 0xad2f, 0x1806, 0x2f43,
+            0xd7a7, 0x3dfb, 0x0099, 0x2b4d, 0xdf0b, 0x4fc1, 0x2480, 0x2b83
         };
         constexpr gf kX    = {
             0xd51a, 0x8f25, 0x2d60, 0xc956, 0xa7b2, 0x9525, 0xc760, 0x692c,
@@ -428,6 +436,63 @@ namespace erim::crypto
             for (int i = 0; i < 64; ++i) x[i] = static_cast<int64_t>(r[i]);
             for (int i = 0; i < 64; ++i) r[i] = 0;
             modL(r, x);
+        }
+
+        int neq25519(const gf a, const gf b) noexcept {
+            uint8_t c[32], d[32];
+            pack25519(c, a);
+            pack25519(d, b);
+            uint8_t diff = 0;
+            for (int i = 0; i < 32; ++i) diff |= static_cast<uint8_t>(c[i] ^ d[i]);
+            return diff != 0 ? 1 : 0;
+        }
+
+        void pow2523(gf o, const gf i) noexcept {
+            gf c{};
+            set25519(c, i);
+            for (int a = 250; a >= 0; --a) {
+                gf_sqr(c, c);
+                if (a != 1) gf_mul(c, c, i);
+            }
+            set25519(o, c);
+        }
+
+        bool ed_unpackneg(gf r[4], const uint8_t p[32]) noexcept {
+            gf t{}, chk{}, num{}, den{}, den2{}, den4{}, den6{};
+            set25519(r[2], kGf1);
+            unpack25519(r[1], p);
+            gf_sqr(num, r[1]);
+            gf_mul(den, num, kD);
+            gf_sub(num, num, r[2]);
+            gf_add(den, r[2], den);
+
+            gf_sqr(den2, den);
+            gf_sqr(den4, den2);
+            gf_mul(den6, den4, den2);
+            gf_mul(t, den6, num);
+            gf_mul(t, t, den);
+
+            pow2523(t, t);
+            gf_mul(t, t, num);
+            gf_mul(t, t, den);
+            gf_mul(t, t, den);
+            gf_mul(r[0], t, den);
+
+            gf_sqr(chk, r[0]);
+            gf_mul(chk, chk, den);
+            if (neq25519(chk, num)) {
+                gf_mul(r[0], r[0], kI);
+            }
+
+            gf_sqr(chk, r[0]);
+            gf_mul(chk, chk, den);
+            if (neq25519(chk, num)) return false;
+
+            if (par25519(r[0]) == ((p[31] >> 7) & 1u)) {
+                gf_sub(r[0], kGf0, r[0]);
+            }
+            gf_mul(r[3], r[0], r[1]);
+            return true;
         }
     } // namespace
 
@@ -747,6 +812,35 @@ namespace erim::crypto
         return sig;
     }
 
+    bool ed25519_verify(
+        const Key32& pub,
+        std::span<const uint8_t> msg,
+        const Sig64& sig
+    ) noexcept {
+        gf p[4]{}, q[4]{};
+        if (!ed_unpackneg(q, pub.data())) return false;
+
+        std::vector<uint8_t> buf(64 + msg.size());
+        std::memcpy(buf.data(), sig.data(), 32);
+        std::memcpy(buf.data() + 32, pub.data(), 32);
+        if (!msg.empty()) {
+            std::memcpy(buf.data() + 64, msg.data(), msg.size());
+        }
+        Hash512 h = sha512(buf);
+        reduce64(h.data());
+
+        ed_scalarmult(p, q, h.data());
+        ed_scalarbase(q, sig.data() + 32);
+        ed_add(p, q);
+
+        uint8_t r_check[32]{};
+        ed_pack(r_check, p);
+        return constant_time_eq(
+            std::span<const uint8_t>(r_check, 32),
+            std::span<const uint8_t>(sig.data(), 32)
+        );
+    }
+
     bool self_test() noexcept {
         // 1. SHA-256("abc")
         const uint8_t abc[3] = {'a', 'b', 'c'};
@@ -802,6 +896,11 @@ namespace erim::crypto
             0x65, 0x51, 0x41, 0x43, 0x8e, 0x7a, 0x10, 0x0b
         };
         if (ed_sig != expected_ed_sig) return false;
+        if (!ed25519_verify(ed_pub, {}, ed_sig)) return false;
+
+        Sig64 bad_sig = ed_sig;
+        bad_sig[0] ^= 0x01u;
+        if (ed25519_verify(ed_pub, {}, bad_sig)) return false;
 
         return true;
     }
