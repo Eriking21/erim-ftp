@@ -17,7 +17,7 @@
         {
             "name": "Release Clang",
             "displayName": "Release Clang",
-            "description": "Optimized Clang toolchain with Release build type",
+            "description": "Optimized local Clang build (-march=native) outputting to bin/",
             "binaryDir": "${sourceDir}/.build/${presetName}",
             "generator": "Ninja",
             "cacheVariables": {
@@ -25,6 +25,20 @@
                 "CMAKE_C_COMPILER": "clang",
                 "CMAKE_CXX_COMPILER": "clang++",
                 "CMAKE_BUILD_TYPE": "Release"
+            }
+        },
+        {
+            "name": "Dist Clang",
+            "displayName": "Dist Clang (Portable)",
+            "description": "Portable x86-64 static-CRT build for distribution outputting to dist/",
+            "binaryDir": "${sourceDir}/.build/${presetName}",
+            "generator": "Ninja",
+            "cacheVariables": {
+                "CMAKE_INSTALL_PREFIX": "${sourceDir}/install/${presetName}",
+                "CMAKE_C_COMPILER": "clang",
+                "CMAKE_CXX_COMPILER": "clang++",
+                "CMAKE_BUILD_TYPE": "Release",
+                "ERIM_PORTABLE_DIST": "ON"
             }
         }
     ],
@@ -36,6 +50,10 @@
         {
             "name": "Release Clang",
             "configurePreset": "Release Clang"
+        },
+        {
+            "name": "Dist Clang",
+            "configurePreset": "Dist Clang"
         }
     ]
 }

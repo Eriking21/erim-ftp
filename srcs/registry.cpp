@@ -100,7 +100,7 @@ namespace erim::reg
                 r.dir           = item.value("dir", std::string{});
                 r.started_at    = item.value("started_at", std::string{});
 
-                if (r.pid != 0 && erim::proc::is_process_alive(r.pid)) {
+                if (r.pid != 0 && erim::proc::is_erim_daemon_alive(r.pid)) {
                     alive.push_back(std::move(r));
                 }
                 else {

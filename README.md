@@ -33,6 +33,19 @@
 
 ---
 
+## Download e Instalação (Windows x64)
+
+Baixe o pacote portátil mais recente em **[GitHub Releases](https://github.com/Eriking21/erim-ftp/releases)** (`erim-ftp-v1.3.0-win64.zip`). Os executáveis são compilados com **CRT estático (`/MT`)** e arquitetura genérica **`x86-64`**, sem exigir instalação do Visual C++ Redistributable nem DLLs externas.
+
+- **Uso portátil:** extraia o `.zip` e execute `erim-ftp-gui.exe` ou `erim-ftp-cli.exe` diretamente.
+- **Instalação opcional no usuário (`PATH` + Menu Iniciar):**
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\install.ps1
+  ```
+  Instala em `%LOCALAPPDATA%\erim-ftp\bin`, adiciona ao `PATH` do usuário e cria o atalho **erim-ftp** no Menu Iniciar.
+
+---
+
 ## Uso da CLI (`erim-ftp-cli`)
 
 ### Regras de sintaxe
@@ -77,6 +90,7 @@ Adicione suas chaves públicas `ssh-ed25519` em:
 Os servidores em segundo plano são lançados como `erim-ftp-cli --mode=daemon`:
 - **Salt aleatório por usuário a cada lançamento:** antes mesmo de enviar o JSON pelo pipe `stdin`, cada senha recebe um **salt CSPRNG único de 32 bytes** e é derivada com **PBKDF2-HMAC-SHA256 (10.000 iterações)** — nenhuma senha em texto puro trafega pelo pipe nem fica na RAM do daemon.
 - **Pipes efêmeros:** o `stdin` é consumido e destruído no kernel ao iniciar, o buffer JSON é zerado com `secure_wipe`, e o daemon devolve `OK` ou `ERR:<motivo>` via pipe `stdout`.
+- **Auto-registro e proteção contra reuso de PID:** instâncias iniciadas manualmente via `--mode=daemon` se registram automaticamente em `instances.json`, e a validação de processos ativos verifica o executável do PID (`QueryFullProcessImageNameW` / `/proc/<pid>/exe`) para evitar falsos positivos após reinicialização.
 
 ```powershell
 # Também pode ser integrado diretamente por scripts/ferramentas externas:
@@ -110,11 +124,13 @@ erim-ftp-cli --stop=all
 ## Compilação (CMake Presets + Clang + Ninja)
 
 ```powershell
-# Configurar (Debug ou Release)
+# Build local otimizado para a CPU atual (saída em bin/)
 cmake --preset "Release Clang"
-
-# Compilar erim-ftp-cli e erim-ftp-gui (saída em bin/)
 cmake --build --preset "Release Clang"
+
+# Build portátil para distribuição (x86-64 genérico + CRT estático /MT, saída em dist/)
+cmake --preset "Dist Clang"
+cmake --build --preset "Dist Clang"
 ```
 
 ### Estrutura do projeto
@@ -125,10 +141,11 @@ erim-ftp/
 ├── CMake/               # módulos customizados (compiler_options, platform, dependencies)
 ├── dependencies/
 │   ├── nlohmann/        # JSON (registro e favoritos)
-│   ├── erim_crypto/     # SHA-256/512, HMAC-SHA256, AES-256-CTR, X25519, Ed25519 (sign + verify)
+│   ├── erim_crypto/     # SHA-256/512, HMAC-SHA256, PBKDF2, AES-256-CTR, X25519, Ed25519
 │   └── erim_qr/         # gerador nativo de QR Code ISO/IEC 18004 (ECC-M)
 ├── includes/            # headers comuns + cross-platform (.win.hpp / .unix.hpp)
 ├── srcs/                # implementações comuns + cross-platform (.win.cpp / .unix.cpp)
+├── scripts/             # install.ps1 (instalador opcional no PATH + Menu Iniciar)
 └── resources/           # app.ico, app_icon.png, gui_preview.png e erim_ftp.rc
 ```
 

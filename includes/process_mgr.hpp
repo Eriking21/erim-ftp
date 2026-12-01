@@ -24,6 +24,9 @@ namespace erim::proc
     std::filesystem::path get_state_directory();
     uint64_t get_current_pid() noexcept;
     bool is_process_alive(uint64_t pid) noexcept;
+    // Stronger check: verifies PID is alive AND its executable is erim-ftp-cli
+    // (prevents false positives or accidental kills if OS reuses a PID after reboot)
+    bool is_erim_daemon_alive(uint64_t pid) noexcept;
 
     // Initializes graceful stop signal handler / named event for the current daemon
     void init_stop_signal();

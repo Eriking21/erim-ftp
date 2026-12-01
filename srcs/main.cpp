@@ -108,7 +108,27 @@ namespace
         // Securely wipe raw JSON buffer from heap memory before entering accept loop
         erim::crypto::secure_wipe(raw_json);
 
+        std::string abs_dir_utf8;
+        {
+            std::error_code ec;
+            auto            canon = std::filesystem::weakly_canonical(cfg.root_dir, ec);
+            auto            u8    = (ec ? cfg.root_dir : canon).u8string();
+            abs_dir_utf8.assign(reinterpret_cast<const char*>(u8.data()), u8.size());
+        }
+
         auto on_ready = [&](bool ok, const std::string& err) {
+            if (ok) {
+                // Self-register so even manually piped `--mode=daemon` instances
+                // appear in `erim-ftp-cli -l` and `erim-ftp-gui`.
+                erim::reg::ServerRecord rec;
+                rec.pid           = erim::proc::get_current_pid();
+                rec.port          = cfg.port;
+                rec.mode          = mode_str;
+                rec.users_summary = erim::auth::format_rules_summary(cfg.users);
+                rec.dir           = abs_dir_utf8;
+                rec.started_at    = erim::reg::current_timestamp_utc();
+                erim::reg::register_server(rec);
+            }
             erim::proc::write_ready_stdout_and_close(ok ? "OK" : ("ERR:" + err));
         };
 

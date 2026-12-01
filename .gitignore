@@ -1,6 +1,8 @@
 .build/
 install/
 bin/
+dist/
+*.zip
 *.exe
 *.pdb
 *.ilk

@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.28.0)
-project(erim_ftp VERSION 1.2.0 LANGUAGES C CXX)
+project(erim_ftp VERSION 1.3.0 LANGUAGES C CXX)
+
+option(ERIM_PORTABLE_DIST "Build portable x86-64 binaries with static CRT for distribution" OFF)
+
+if(ERIM_PORTABLE_DIST AND WIN32)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_C_STANDARD 23)
@@ -70,13 +76,19 @@ target_link_libraries(erim-ftp-gui PRIVATE erim_ftp_core)
 erim_apply_compiler_options(erim-ftp-gui)
 erim_apply_gui_libs(erim-ftp-gui)
 
+if(ERIM_PORTABLE_DIST)
+    set(ERIM_RUNTIME_OUT_DIR "${PROJECT_SOURCE_DIR}/dist")
+else()
+    set(ERIM_RUNTIME_OUT_DIR "${PROJECT_SOURCE_DIR}/bin")
+endif()
+
 foreach(tgt erim-ftp-cli erim-ftp-gui)
     set_target_properties(${tgt} PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/bin"
-        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${PROJECT_SOURCE_DIR}/bin"
-        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${PROJECT_SOURCE_DIR}/bin"
-        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${PROJECT_SOURCE_DIR}/bin"
-        RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${PROJECT_SOURCE_DIR}/bin"
+        RUNTIME_OUTPUT_DIRECTORY "${ERIM_RUNTIME_OUT_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${ERIM_RUNTIME_OUT_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${ERIM_RUNTIME_OUT_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${ERIM_RUNTIME_OUT_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${ERIM_RUNTIME_OUT_DIR}"
     )
 endforeach()
 

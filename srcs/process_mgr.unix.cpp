@@ -10,6 +10,7 @@
 #include <vector>
 
 #if defined(__APPLE__)
+#include <libproc.h>
 #include <mach-o/dyld.h>
 #endif
 
@@ -60,6 +61,25 @@ namespace erim::proc
     bool is_process_alive(uint64_t pid) noexcept {
         if (pid == 0) return false;
         return (::kill(static_cast<pid_t>(pid), 0) == 0);
+    }
+
+    bool is_erim_daemon_alive(uint64_t pid) noexcept {
+        if (!is_process_alive(pid)) return false;
+#if defined(__APPLE__)
+        char pathbuf[PROC_PIDPATHINFO_MAXSIZE]{};
+        if (proc_pidpath(static_cast<int>(pid), pathbuf, sizeof(pathbuf)) <= 0) return false;
+        std::filesystem::path p(pathbuf);
+        std::string           fn = p.filename().string();
+        return fn == "erim-ftp-cli" || fn == "erim-ftp";
+#else
+        std::error_code ec;
+        auto            exe = std::filesystem::read_symlink(
+            "/proc/" + std::to_string(pid) + "/exe", ec
+        );
+        if (ec) return true; // fallback if /proc unreadable
+        std::string fn = exe.filename().string();
+        return fn == "erim-ftp-cli" || fn == "erim-ftp";
+#endif
     }
 
     void init_stop_signal() {

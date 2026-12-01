@@ -114,6 +114,30 @@ namespace erim::proc
         return alive;
     }
 
+    bool is_erim_daemon_alive(uint64_t pid) noexcept {
+        if (pid == 0) return false;
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+        if (!h) return false;
+        DWORD code  = 0;
+        bool  alive = (GetExitCodeProcess(h, &code) != 0 && code == STILL_ACTIVE);
+        if (!alive) {
+            CloseHandle(h);
+            return false;
+        }
+        std::wstring img(32768, L'\0');
+        DWORD        sz = static_cast<DWORD>(img.size());
+        bool         ok = (QueryFullProcessImageNameW(h, 0, img.data(), &sz) != 0);
+        CloseHandle(h);
+        if (!ok || sz == 0) return false;
+        img.resize(static_cast<size_t>(sz));
+        std::filesystem::path p(img);
+        std::wstring          fname = p.filename().wstring();
+        for (wchar_t& ch : fname) {
+            if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+        }
+        return fname == L"erim-ftp-cli.exe" || fname == L"erim-ftp.exe";
+    }
+
     void init_stop_signal() {
         SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
         std::wstring ev_name = stop_event_name(get_current_pid());
