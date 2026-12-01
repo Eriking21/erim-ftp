@@ -70,6 +70,33 @@ namespace
             cfg.root_dir        = utf8_to_path(dir_str);
             cfg.use_ftps        = (mode_str == "ftps");
 
+            if (j.contains("range") && j["range"].is_string()) {
+                std::string rspec = j["range"].get<std::string>();
+                std::string rerr;
+                if (!erim::cli::parse_port_range(rspec, cfg.pasv_port_min, cfg.pasv_port_max, rerr)) {
+                    erim::proc::write_ready_stdout_and_close("ERR:" + rerr);
+                    return 1;
+                }
+            }
+            else if (j.contains("pasv_min") || j.contains("pasv_max")) {
+                int pmin = j.value("pasv_min", 0);
+                int pmax = j.value("pasv_max", 0);
+                if (pmin < 1 || pmin > 65535 || pmax < 1 || pmax > 65535 || pmin > pmax) {
+                    erim::proc::write_ready_stdout_and_close(
+                        "ERR:Faixa passiva invalida no JSON (pasv_min..pasv_max em 1..65535)"
+                    );
+                    return 1;
+                }
+                cfg.pasv_port_min = static_cast<uint16_t>(pmin);
+                cfg.pasv_port_max = static_cast<uint16_t>(pmax);
+            }
+            if (cfg.pasv_port_min == cfg.port && cfg.pasv_port_max == cfg.port) {
+                erim::proc::write_ready_stdout_and_close(
+                    "ERR:A faixa passiva nao pode conter apenas a porta de controle"
+                );
+                return 1;
+            }
+
             std::error_code ec;
             if (!std::filesystem::exists(cfg.root_dir, ec)
                 || !std::filesystem::is_directory(cfg.root_dir, ec)) {
@@ -123,6 +150,8 @@ namespace
                 erim::reg::ServerRecord rec;
                 rec.pid           = erim::proc::get_current_pid();
                 rec.port          = cfg.port;
+                rec.pasv_port_min = cfg.pasv_port_min;
+                rec.pasv_port_max = cfg.pasv_port_max;
                 rec.mode          = mode_str;
                 rec.users_summary = erim::auth::format_rules_summary(cfg.users);
                 rec.dir           = abs_dir_utf8;
@@ -154,17 +183,23 @@ namespace
                   << std::setw(8)  << "PORTA"
                   << std::setw(8)  << "MODO"
                   << std::setw(10) << "PID"
+                  << std::setw(15) << "RANGE"
                   << std::setw(28) << "CONTAS"
                   << std::setw(22) << "INICIADO EM"
                   << "PASTA"
                   << NC << "\n";
-        std::cout << GRAY << "  " << std::string(104, '-') << NC << "\n";
+        std::cout << GRAY << "  " << std::string(119, '-') << NC << "\n";
 
         for (const auto& r : records) {
+            std::string range_str = (r.pasv_port_min != 0 && r.pasv_port_max >= r.pasv_port_min)
+                                      ? (std::to_string(r.pasv_port_min) + ":"
+                                         + std::to_string(r.pasv_port_max))
+                                      : "-";
             std::cout << "  " << std::left
                       << CYAN << std::setw(8) << r.port << NC
                       << std::setw(8)  << r.mode
                       << std::setw(10) << r.pid
+                      << std::setw(15) << range_str
                       << std::setw(28) << r.users_summary
                       << std::setw(22) << r.started_at
                       << r.dir << "\n";
@@ -214,10 +249,12 @@ namespace
         using namespace erim::ui;
 
         erim::launcher::StartRequest req;
-        req.mode  = opts.mode;
-        req.port  = opts.port;
-        req.users = opts.users;
-        req.dir   = opts.dir;
+        req.mode          = opts.mode;
+        req.port          = opts.port;
+        req.pasv_port_min = opts.pasv_port_min;
+        req.pasv_port_max = opts.pasv_port_max;
+        req.users         = opts.users;
+        req.dir           = opts.dir;
 
         auto res = erim::launcher::start_server_daemon(req);
         if (!res.ok) {
@@ -231,8 +268,12 @@ namespace
                   << "  " << CYAN << "PID:         " << NC << res.record.pid << "\n"
                   << "  " << CYAN << "Pasta:       " << NC << res.record.dir << "\n"
                   << "  " << CYAN << "Local:       " << NC << scheme << "://127.0.0.1:" << res.record.port << "\n"
-                  << "  " << CYAN << "Rede local:  " << NC << scheme << "://" << res.lan_ip << ":" << res.record.port << "\n"
-                  << "  " << CYAN << "Contas:      " << NC << res.record.users_summary << "\n"
+                  << "  " << CYAN << "Rede local:  " << NC << scheme << "://" << res.lan_ip << ":" << res.record.port << "\n";
+        if (res.record.pasv_port_min != 0 && res.record.pasv_port_max >= res.record.pasv_port_min) {
+            std::cout << "  " << CYAN << "Range PASV:  " << NC
+                      << res.record.pasv_port_min << ":" << res.record.pasv_port_max << "\n";
+        }
+        std::cout << "  " << CYAN << "Contas:      " << NC << res.record.users_summary << "\n"
                   << "  " << GRAY << "Parar com:   erim-ftp-cli -s " << res.record.port << NC << "\n";
         return 0;
     }

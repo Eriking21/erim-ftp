@@ -14,6 +14,8 @@ namespace erim::launcher
     struct StartRequest {
         erim::cli::Mode                  mode{erim::cli::Mode::Ftp};
         uint16_t                         port{2121};
+        uint16_t                         pasv_port_min{0};
+        uint16_t                         pasv_port_max{0};
         std::vector<erim::auth::UserRule> users;
         std::filesystem::path            dir{"."};
     };

@@ -170,11 +170,35 @@ namespace erim::server
             }
         };
 
+        erim::net::SocketHandle open_passive_listen_socket(
+            const ServerConfig& cfg,
+            std::atomic<uint32_t>& pasv_cursor
+        ) {
+            if (cfg.pasv_port_min == 0 || cfg.pasv_port_max < cfg.pasv_port_min) {
+                return erim::net::create_listen_socket("0.0.0.0", 0, 1);
+            }
+
+            const uint32_t min_p = cfg.pasv_port_min;
+            const uint32_t span  = static_cast<uint32_t>(cfg.pasv_port_max - cfg.pasv_port_min) + 1u;
+
+            for (uint32_t attempt = 0; attempt < span; ++attempt) {
+                uint32_t idx  = pasv_cursor.fetch_add(1u, std::memory_order_relaxed) % span;
+                uint16_t port = static_cast<uint16_t>(min_p + idx);
+                if (port == cfg.port) continue;
+                auto fd = erim::net::create_listen_socket("0.0.0.0", port, 1);
+                if (fd != erim::net::kInvalidSocket) {
+                    return fd;
+                }
+            }
+            return erim::net::kInvalidSocket;
+        }
+
         void handle_ftp_client(
             erim::net::SocketHandle cfd,
             const std::string& peer_ip,
             const ServerConfig& cfg,
-            erim::tls::TlsServerContext* tls_ctx
+            erim::tls::TlsServerContext* tls_ctx,
+            std::shared_ptr<std::atomic<uint32_t>> pasv_cursor
         ) {
             const std::string_view proto = cfg.use_ftps ? "FTPS" : "FTP";
             erim::net::set_socket_timeout(cfd, 120000);
@@ -365,7 +389,7 @@ namespace erim::server
                 else if (cmd == "PASV") {
                     s.close_pasv();
                     s.has_active_port = false;
-                    s.pasv_listen     = erim::net::create_listen_socket("0.0.0.0", 0, 1);
+                    s.pasv_listen     = open_passive_listen_socket(cfg, *pasv_cursor);
                     if (s.pasv_listen == erim::net::kInvalidSocket) {
                         ctrl.send_str("425 Cannot open passive socket.\r\n");
                         continue;
@@ -381,7 +405,7 @@ namespace erim::server
                 else if (cmd == "EPSV") {
                     s.close_pasv();
                     s.has_active_port = false;
-                    s.pasv_listen     = erim::net::create_listen_socket("0.0.0.0", 0, 1);
+                    s.pasv_listen     = open_passive_listen_socket(cfg, *pasv_cursor);
                     if (s.pasv_listen == erim::net::kInvalidSocket) {
                         ctrl.send_str("425 Cannot open passive socket.\r\n");
                         continue;
@@ -694,13 +718,15 @@ namespace erim::server
 
         if (on_ready) on_ready(true, "");
 
+        auto pasv_cursor = std::make_shared<std::atomic<uint32_t>>(0u);
+
         while (!erim::proc::is_stop_requested()) {
             std::string             peer_ip;
             erim::net::SocketHandle cfd = erim::net::accept_with_timeout(listen_fd, 250, &peer_ip);
             if (cfd == erim::net::kInvalidSocket) continue;
 
-            std::thread([cfd, peer_ip, &cfg, tls_ptr = tls_ctx.get()]() {
-                handle_ftp_client(cfd, peer_ip, cfg, tls_ptr);
+            std::thread([cfd, peer_ip, &cfg, tls_ptr = tls_ctx.get(), pasv_cursor]() {
+                handle_ftp_client(cfd, peer_ip, cfg, tls_ptr, pasv_cursor);
             }).detach();
         }
 

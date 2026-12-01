@@ -13,6 +13,8 @@ namespace erim::server
     struct ServerConfig {
         std::string                      bind_host{"0.0.0.0"};
         uint16_t                         port{2121};
+        uint16_t                         pasv_port_min{0};
+        uint16_t                         pasv_port_max{0};
         std::vector<erim::auth::UserRule> users;
         std::filesystem::path            root_dir;
         bool                             use_ftps{false};

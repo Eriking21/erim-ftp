@@ -23,14 +23,19 @@ namespace erim::reg
         void save_records(const std::vector<ServerRecord>& records) {
             json arr = json::array();
             for (const auto& r : records) {
-                arr.push_back({
+                json entry = {
                     {"pid", r.pid},
                     {"port", r.port},
                     {"mode", r.mode},
                     {"users", r.users_summary},
                     {"dir", r.dir},
                     {"started_at", r.started_at}
-                });
+                };
+                if (r.pasv_port_min != 0 && r.pasv_port_max >= r.pasv_port_min) {
+                    entry["pasv_min"] = r.pasv_port_min;
+                    entry["pasv_max"] = r.pasv_port_max;
+                }
+                arr.push_back(std::move(entry));
             }
             auto tmp = registry_file_path();
             tmp += ".tmp";
@@ -95,6 +100,8 @@ namespace erim::reg
                 ServerRecord r;
                 r.pid           = item.value("pid", uint64_t{0});
                 r.port          = item.value("port", uint16_t{0});
+                r.pasv_port_min = item.value("pasv_min", uint16_t{0});
+                r.pasv_port_max = item.value("pasv_max", uint16_t{0});
                 r.mode          = item.value("mode", std::string{"ftp"});
                 r.users_summary = item.value("users", item.value("username", std::string{"::r"}));
                 r.dir           = item.value("dir", std::string{});

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28.0)
-project(erim_ftp VERSION 1.3.0 LANGUAGES C CXX)
+project(erim_ftp VERSION 1.4.0 LANGUAGES C CXX)
 
 option(ERIM_PORTABLE_DIST "Build portable binaries with static CRT for distribution" OFF)
 set(ERIM_TARGET_ARCH "native" CACHE STRING "Target CPU architecture: native, x86-64, or i686")

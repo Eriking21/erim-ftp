@@ -46,6 +46,17 @@ namespace erim::launcher
             return res;
         }
 
+        if ((req.pasv_port_min != 0 || req.pasv_port_max != 0)
+            && (req.pasv_port_min == 0 || req.pasv_port_min > req.pasv_port_max)) {
+            res.error = "Faixa de portas passivas invalida (use first:last com 1 <= first <= last <= 65535).";
+            return res;
+        }
+        if (req.pasv_port_min == req.port && req.pasv_port_max == req.port) {
+            res.error = "A faixa passiva nao pode conter apenas a porta de controle ("
+                      + std::to_string(req.port) + ").";
+            return res;
+        }
+
         auto users = req.users;
         if (users.empty()) {
             users.push_back(erim::auth::UserRule::make_anonymous(false)); // default ::r
@@ -81,6 +92,10 @@ namespace erim::launcher
             {"dir", dir_utf8},
             {"users", json::parse(erim::auth::serialize_rules_json(users))}
         };
+        if (req.pasv_port_min != 0 && req.pasv_port_max >= req.pasv_port_min) {
+            cfg_json["pasv_min"] = req.pasv_port_min;
+            cfg_json["pasv_max"] = req.pasv_port_max;
+        }
 
         auto spawned = erim::proc::spawn_detached_daemon(
             worker_exe,
@@ -108,6 +123,8 @@ namespace erim::launcher
 
         res.record.pid           = spawned.pid;
         res.record.port          = req.port;
+        res.record.pasv_port_min = req.pasv_port_min;
+        res.record.pasv_port_max = req.pasv_port_max;
         res.record.mode          = mode_str;
         res.record.users_summary = erim::auth::format_rules_summary(users);
         res.record.dir           = dir_utf8;

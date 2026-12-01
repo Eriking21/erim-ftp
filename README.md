@@ -37,7 +37,7 @@
 
 Baixe o instalador ou o pacote portátil em **[GitHub Releases](https://github.com/Eriking21/erim-ftp/releases)**. Os binários Windows são compilados com **CRT estático (`/MT`)**, sem exigir Visual C++ Redistributable nem DLLs externas.
 
-- **Instalador universal `.msi` (`erim-ftp-v1.3.0-windows-setup.msi`):**
+- **Instalador universal `.msi` (`erim-ftp-v1.4.0-windows-setup.msi`):**
   - Único pacote que detecta automaticamente **Windows 64-bit (`win64`)** ou **Windows 32-bit (`win32`)**.
   - Diretório padrão **`C:\Program Files\erimCompany\erim-ftp`** (com opção de escolher outro diretório na instalação).
   - Adiciona automaticamente ao **`PATH` do sistema**, cria atalhos no Menu Iniciar (`erimCompany → erim-ftp` e `Desinstalar erim-ftp`) e registra o desinstalador nativo em *Aplicativos Instalados* (removendo binários, atalhos e `PATH` ao desinstalar).
@@ -58,6 +58,7 @@ Baixe o instalador ou o pacote portátil em **[GitHub Releases](https://github.c
 | :--- | :--- | :--- | :--- | :--- |
 | `-u` | `--user=` | `<regras>` | `::r` | Lista de contas separadas por `,` |
 | `-p` | `--port=` | `<port>` | `2121` (FTP/FTPS) / `2222` (SFTP) | Porta TCP de escuta |
+| `-r` | `--range=` | `<first:last>` | aleatória | Faixa fixa de portas passivas FTP/FTPS (ideal para firewall/UFW) |
 | `-d` | `--dir=` | `<caminho>` | `.` | Pasta compartilhada (chroot `/`) |
 | `-m` | `--mode=` | `ftp` \| `ftps` \| `sftp` \| `daemon` | `ftp` | Protocolo do servidor (`daemon` lê config JSON via pipe `stdin`) |
 | `-s` | `--stop=` | `<port>` \| `all` | — | Encerra o servidor na porta informada (ou todos) |
@@ -101,6 +102,9 @@ Os servidores em segundo plano são lançados como `erim-ftp-cli --mode=daemon`:
 ```powershell
 # Servidor FTP anônimo somente leitura (padrão ::r) na pasta D:\Downloads
 erim-ftp-cli -d D:\Downloads
+
+# Servidor FTP anônimo com faixa passiva fixa para firewall (ex.: ufw allow 4545/tcp && ufw allow 50000:50100/tcp)
+erim-ftp-cli -p 4545 --range=50000:50100 -d ./output
 
 # Múltiplos usuários com permissões distintas na mesma porta
 erim-ftp-cli --user=erim:password:rw,::r,gustavo,jose:pass,*:magic_code:r -p 2121 -d D:\Downloads

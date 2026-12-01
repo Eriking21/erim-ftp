@@ -69,6 +69,37 @@ namespace erim::cli
         return "ftp";
     }
 
+    bool parse_port_range(
+        std::string_view val,
+        uint16_t& min_out,
+        uint16_t& max_out,
+        std::string& error_out
+    ) {
+        size_t sep = val.find(':');
+        if (sep == std::string_view::npos || val.find(':', sep + 1) != std::string_view::npos) {
+            error_out = "Invalid port range '" + std::string(val)
+                      + "'. Expected <first:last> (e.g., 50000:50100).";
+            return false;
+        }
+        std::string_view first_sv = val.substr(0, sep);
+        std::string_view last_sv  = val.substr(sep + 1);
+        uint16_t         p_min    = 0;
+        uint16_t         p_max    = 0;
+        if (!parse_port(first_sv, p_min) || !parse_port(last_sv, p_max)) {
+            error_out = "Invalid port range '" + std::string(val)
+                      + "' (ports must be 1..65535).";
+            return false;
+        }
+        if (p_min > p_max) {
+            error_out = "Invalid port range '" + std::string(val)
+                      + "' (first port must be <= last port).";
+            return false;
+        }
+        min_out = p_min;
+        max_out = p_max;
+        return true;
+    }
+
     bool parse_args(int argc, char* argv[], CliOptions& out, std::string& error_out) {
         if (argc <= 1) {
             out.action = Action::Help;
@@ -122,6 +153,13 @@ namespace erim::cli
                 }
                 out.has_port = true;
             }
+            else if (arg == "-r") {
+                std::string_view val;
+                if (!require_next(arg, val)) return false;
+                if (!parse_port_range(val, out.pasv_port_min, out.pasv_port_max, error_out)) {
+                    return false;
+                }
+            }
             else if (arg == "-d") {
                 std::string_view val;
                 if (!require_next(arg, val)) return false;
@@ -152,6 +190,12 @@ namespace erim::cli
                 }
                 out.has_port = true;
             }
+            else if (arg.starts_with("--range=")) {
+                std::string_view val = arg.substr(8);
+                if (!parse_port_range(val, out.pasv_port_min, out.pasv_port_max, error_out)) {
+                    return false;
+                }
+            }
             else if (arg.starts_with("--dir=")) {
                 out.dir = std::filesystem::path(arg.substr(6));
             }
@@ -162,7 +206,7 @@ namespace erim::cli
                 is_stop         = true;
                 out.stop_target = to_lower(arg.substr(7));
             }
-            else if (arg == "--user" || arg == "--port" || arg == "--dir"
+            else if (arg == "--user" || arg == "--port" || arg == "--range" || arg == "--dir"
                      || arg == "--mode" || arg == "--stop") {
                 error_out = "Long flag '" + std::string(arg)
                           + "' requires '=' syntax: " + std::string(arg) + "=<value>.";
@@ -227,6 +271,8 @@ namespace erim::cli
             << "      Contas separadas por ',' (padrao: ::r)\n"
             << "  " << CYAN << "-p <port>        --port=<port>" << NC
             << "        Porta TCP (padrao: 2121 FTP/FTPS, 2222 SFTP)\n"
+            << "  " << CYAN << "-r <first:last>  --range=<first:last>" << NC
+            << " Faixa de portas passivas FTP/FTPS (padrao: aleatoria)\n"
             << "  " << CYAN << "-d <caminho>     --dir=<caminho>" << NC
             << "      Pasta compartilhada / chroot (padrao: .)\n"
             << "  " << CYAN << "-m <modo>        --mode=<modo>" << NC
@@ -248,6 +294,7 @@ namespace erim::cli
             << "  :pass              INVALIDO (senha sem usuario; use *:pass)\n\n"
             << BOLD << "Exemplos:" << NC << "\n"
             << "  erim-ftp-cli -d D:\\Downloads\n"
+            << "  erim-ftp-cli -p 4545 --range=50000:50100 -d ./output\n"
             << "  erim-ftp-cli --user=erim:1234:rw,::r,gustavo,jose:pass,*:magic_code:r -d D:\\Downloads\n"
             << "  erim-ftp-cli -u erim:1234:rw -m sftp -p 2222 -d D:\\Downloads\n"
             << "  erim-ftp-cli -l\n"

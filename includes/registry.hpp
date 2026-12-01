@@ -10,6 +10,8 @@ namespace erim::reg
     struct ServerRecord {
         uint64_t    pid{0};
         uint16_t    port{0};
+        uint16_t    pasv_port_min{0};
+        uint16_t    pasv_port_max{0};
         std::string mode;
         std::string users_summary;
         std::string dir;
