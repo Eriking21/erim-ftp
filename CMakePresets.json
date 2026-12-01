@@ -1,0 +1,41 @@
+{
+    "version": 8,
+    "configurePresets": [
+        {
+            "name": "Default Clang",
+            "displayName": "Default Clang",
+            "description": "Default Clang toolchain with Debug build type",
+            "binaryDir": "${sourceDir}/.build/${presetName}",
+            "generator": "Ninja",
+            "cacheVariables": {
+                "CMAKE_INSTALL_PREFIX": "${sourceDir}/install/${presetName}",
+                "CMAKE_C_COMPILER": "clang",
+                "CMAKE_CXX_COMPILER": "clang++",
+                "CMAKE_BUILD_TYPE": "Debug"
+            }
+        },
+        {
+            "name": "Release Clang",
+            "displayName": "Release Clang",
+            "description": "Optimized Clang toolchain with Release build type",
+            "binaryDir": "${sourceDir}/.build/${presetName}",
+            "generator": "Ninja",
+            "cacheVariables": {
+                "CMAKE_INSTALL_PREFIX": "${sourceDir}/install/${presetName}",
+                "CMAKE_C_COMPILER": "clang",
+                "CMAKE_CXX_COMPILER": "clang++",
+                "CMAKE_BUILD_TYPE": "Release"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "Default Clang",
+            "configurePreset": "Default Clang"
+        },
+        {
+            "name": "Release Clang",
+            "configurePreset": "Release Clang"
+        }
+    ]
+}

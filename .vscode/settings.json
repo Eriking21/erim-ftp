@@ -1,0 +1,16 @@
+{
+    "clangd.arguments": [
+        "--compile-commands-dir=.build/Default Clang",
+        "--header-insertion=never"
+    ],
+    "cmake.allowCommentsInPresetsFile": true,
+    "cmake.automaticReconfigure": true,
+    "cmake.cmakePath": "cmake",
+    "cmake.configureOnEdit": false,
+    "cmake.configureOnOpen": false,
+    "cmake.copyCompileCommands": "${workspaceFolder}\\.build\\compile_commands.json",
+    "cmake.exportCompileCommandsFile": true,
+    "cmake.useCMakePresets": "always",
+    "cmake.allowUnsupportedPresetsVersions": true,
+    "C_Cpp.intelliSenseEngine": "disabled"
+}
