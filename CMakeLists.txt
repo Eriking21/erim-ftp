@@ -1,7 +1,9 @@
 cmake_minimum_required(VERSION 3.28.0)
 project(erim_ftp VERSION 1.3.0 LANGUAGES C CXX)
 
-option(ERIM_PORTABLE_DIST "Build portable x86-64 binaries with static CRT for distribution" OFF)
+option(ERIM_PORTABLE_DIST "Build portable binaries with static CRT for distribution" OFF)
+set(ERIM_TARGET_ARCH "native" CACHE STRING "Target CPU architecture: native, x86-64, or i686")
+set(ERIM_OUTPUT_DIR "" CACHE PATH "Override output directory for built executables")
 
 if(ERIM_PORTABLE_DIST AND WIN32)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
@@ -76,7 +78,9 @@ target_link_libraries(erim-ftp-gui PRIVATE erim_ftp_core)
 erim_apply_compiler_options(erim-ftp-gui)
 erim_apply_gui_libs(erim-ftp-gui)
 
-if(ERIM_PORTABLE_DIST)
+if(ERIM_OUTPUT_DIR)
+    set(ERIM_RUNTIME_OUT_DIR "${ERIM_OUTPUT_DIR}")
+elseif(ERIM_PORTABLE_DIST)
     set(ERIM_RUNTIME_OUT_DIR "${PROJECT_SOURCE_DIR}/dist")
 else()
     set(ERIM_RUNTIME_OUT_DIR "${PROJECT_SOURCE_DIR}/bin")

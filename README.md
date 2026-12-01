@@ -33,16 +33,15 @@
 
 ---
 
-## Download e Instalação (Windows x64)
+## Download e Instalação (Windows)
 
-Baixe o pacote portátil mais recente em **[GitHub Releases](https://github.com/Eriking21/erim-ftp/releases)** (`erim-ftp-v1.3.0-win64.zip`). Os executáveis são compilados com **CRT estático (`/MT`)** e arquitetura genérica **`x86-64`**, sem exigir instalação do Visual C++ Redistributable nem DLLs externas.
+Baixe o instalador ou o pacote portátil em **[GitHub Releases](https://github.com/Eriking21/erim-ftp/releases)**. Os binários Windows são compilados com **CRT estático (`/MT`)**, sem exigir Visual C++ Redistributable nem DLLs externas.
 
-- **Uso portátil:** extraia o `.zip` e execute `erim-ftp-gui.exe` ou `erim-ftp-cli.exe` diretamente.
-- **Instalação opcional no usuário (`PATH` + Menu Iniciar):**
-  ```powershell
-  powershell -ExecutionPolicy Bypass -File .\install.ps1
-  ```
-  Instala em `%LOCALAPPDATA%\erim-ftp\bin`, adiciona ao `PATH` do usuário e cria o atalho **erim-ftp** no Menu Iniciar.
+- **Instalador universal `.msi` (`erim-ftp-v1.3.0-windows-setup.msi`):**
+  - Único pacote que detecta automaticamente **Windows 64-bit (`win64`)** ou **Windows 32-bit (`win32`)**.
+  - Diretório padrão **`C:\Program Files\erimCompany\erim-ftp`** (com opção de escolher outro diretório na instalação).
+  - Adiciona automaticamente ao **`PATH` do sistema**, cria atalhos no Menu Iniciar (`erimCompany → erim-ftp` e `Desinstalar erim-ftp`) e registra o desinstalador nativo em *Aplicativos Instalados* (removendo binários, atalhos e `PATH` ao desinstalar).
+- **Pacotes portáteis `.zip` (`win64` / `win32`):** extraia e execute `erim-ftp-gui.exe` ou `erim-ftp-cli.exe` diretamente, ou rode `powershell -ExecutionPolicy Bypass -File .\install.ps1` para instalar apenas para o usuário atual (`%LOCALAPPDATA%\erim-ftp\bin`).
 
 ---
 
@@ -123,19 +122,32 @@ erim-ftp-cli --stop=all
 
 ## Compilação (CMake Presets + Clang + Ninja)
 
+| Preset | Alvo | Saída |
+| :--- | :--- | :--- |
+| `clang-debug` | Debug local | `bin/` |
+| `clang-native` | Release local (`-O3 -march=native`) | `bin/` |
+| `win64` | Windows x64 portátil (`-march=x86-64`, `/MT`) | `dist/win64/` |
+| `win32` | Windows x86 32-bit portátil (`-march=i686`, `/MT`) | `dist/win32/` |
+| `unix64` | Linux/Unix 64-bit (`-m64 -march=x86-64`) | `dist/unix64/` |
+| `unix86` | Linux/Unix 32-bit (`-m32 -march=i686`) | `dist/unix86/` |
+
 ```powershell
 # Build local otimizado para a CPU atual (saída em bin/)
-cmake --preset "Release Clang"
-cmake --build --preset "Release Clang"
+cmake --preset clang-native
+cmake --build --preset clang-native
 
-# Build portátil para distribuição (x86-64 genérico + CRT estático /MT, saída em dist/)
-cmake --preset "Dist Clang"
-cmake --build --preset "Dist Clang"
+# Builds portáteis Windows 64-bit e 32-bit (saída em dist/win64 e dist/win32)
+cmake --preset win64 && cmake --build --preset win64
+cmake --preset win32 && cmake --build --preset win32
+
+# Gerar o instalador universal .msi (requer WiX Toolset v5.0.2 + WixToolset.UI.wixext)
+powershell -ExecutionPolicy Bypass -File .\scripts\build_msi.ps1 -SkipBuild
 ```
 
 ### Estrutura do projeto
 ```text
 erim-ftp/
+├── .github/workflows/   # release.yml (CI multi-plataforma: win64, win32, MSI, unix64, unix86)
 ├── CMakeLists.txt
 ├── CMakePresets.json
 ├── CMake/               # módulos customizados (compiler_options, platform, dependencies)
@@ -145,7 +157,8 @@ erim-ftp/
 │   └── erim_qr/         # gerador nativo de QR Code ISO/IEC 18004 (ECC-M)
 ├── includes/            # headers comuns + cross-platform (.win.hpp / .unix.hpp)
 ├── srcs/                # implementações comuns + cross-platform (.win.cpp / .unix.cpp)
-├── scripts/             # install.ps1 (instalador opcional no PATH + Menu Iniciar)
+├── installer/           # erim-ftp.wxs + license.rtf (instalador universal .msi)
+├── scripts/             # build_msi.ps1 e install.ps1
 └── resources/           # app.ico, app_icon.png, gui_preview.png e erim_ftp.rc
 ```
 

@@ -3,6 +3,8 @@ install/
 bin/
 dist/
 *.zip
+*.msi
+*.wixpdb
 *.exe
 *.pdb
 *.ilk

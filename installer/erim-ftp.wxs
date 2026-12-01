@@ -1,0 +1,107 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="erim-ftp"
+           Manufacturer="erimCompany"
+           Version="$(var.Version)"
+           UpgradeCode="6F4C8B1E-9A2D-4E7B-B3C1-8D5E2F1A4C90"
+           Scope="perMachine"
+           InstallerVersion="500"
+           Compressed="yes">
+
+    <SummaryInformation Description="erim-ftp — Servidor nativo FTP / FTPS / SFTP (win64 + win32)" />
+    <MajorUpgrade DowngradeErrorMessage="Uma versao mais recente do [ProductName] ja esta instalada." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Eriking21/erim-ftp" />
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+
+    <!-- Default directory: C:\Program Files\erimCompany\erim-ftp on both 64-bit and 32-bit Windows -->
+    <StandardDirectory Id="ProgramFilesFolder">
+      <Directory Id="CompanyFolder" Name="erimCompany">
+        <Directory Id="INSTALLFOLDER" Name="erim-ftp" />
+      </Directory>
+    </StandardDirectory>
+
+    <SetDirectory Id="INSTALLFOLDER"
+                  Value="[WindowsVolume]Program Files\erimCompany\erim-ftp"
+                  Condition="VersionNT64 AND NOT Installed AND NOT INSTALLFOLDER" />
+
+    <!-- Start Menu shortcut under erimCompany -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppStartMenuFolder" Name="erimCompany" />
+    </StandardDirectory>
+
+    <!-- Windows 64-bit binaries (installed automatically on 64-bit Windows) -->
+    <ComponentGroup Id="BinariesWin64" Directory="INSTALLFOLDER">
+      <Component Id="CompWin64Cli" Guid="91A2B3C4-5D6E-4F70-8192-A3B4C5D6E701" Condition="VersionNT64">
+        <File Id="Win64CliExe" Source="$(var.Win64Dir)\erim-ftp-cli.exe" Name="erim-ftp-cli.exe" ShortName="erimcli6.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="CompWin64Gui" Guid="91A2B3C4-5D6E-4F70-8192-A3B4C5D6E702" Condition="VersionNT64">
+        <File Id="Win64GuiExe" Source="$(var.Win64Dir)\erim-ftp-gui.exe" Name="erim-ftp-gui.exe" ShortName="erimgui6.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Windows 32-bit binaries (installed automatically on 32-bit Windows) -->
+    <ComponentGroup Id="BinariesWin32" Directory="INSTALLFOLDER">
+      <Component Id="CompWin32Cli" Guid="91A2B3C4-5D6E-4F70-8192-A3B4C5D6E703" Condition="NOT VersionNT64">
+        <File Id="Win32CliExe" Source="$(var.Win32Dir)\erim-ftp-cli.exe" Name="erim-ftp-cli.exe" ShortName="erimcli3.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="CompWin32Gui" Guid="91A2B3C4-5D6E-4F70-8192-A3B4C5D6E704" Condition="NOT VersionNT64">
+        <File Id="Win32GuiExe" Source="$(var.Win32Dir)\erim-ftp-gui.exe" Name="erim-ftp-gui.exe" ShortName="erimgui3.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- System PATH registration + Start Menu shortcut -->
+    <ComponentGroup Id="SystemIntegration">
+      <Component Id="CompSystemPath" Directory="INSTALLFOLDER" Guid="91A2B3C4-5D6E-4F70-8192-A3B4C5D6E705">
+        <Environment Id="ErimFtpSystemPath"
+                     Name="PATH"
+                     Value="[INSTALLFOLDER]"
+                     Permanent="no"
+                     Part="last"
+                     Action="set"
+                     System="yes" />
+        <RegistryValue Root="HKLM"
+                       Key="Software\erimCompany\erim-ftp"
+                       Name="InstallDir"
+                       Type="string"
+                       Value="[INSTALLFOLDER]"
+                       KeyPath="yes" />
+      </Component>
+
+      <Component Id="CompStartMenu" Directory="AppStartMenuFolder" Guid="91A2B3C4-5D6E-4F70-8192-A3B4C5D6E706">
+        <Shortcut Id="StartMenuErimFtp"
+                  Name="erim-ftp"
+                  Description="erim-ftp — Servidor nativo FTP / FTPS / SFTP"
+                  Target="[INSTALLFOLDER]erim-ftp-gui.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="AppIcon.ico" />
+        <Shortcut Id="StartMenuUninstall"
+                  Name="Desinstalar erim-ftp"
+                  Description="Remove o erim-ftp, atalhos e entrada do PATH"
+                  Target="[SystemFolder]msiexec.exe"
+                  Arguments="/x [ProductCode]" />
+        <RemoveFolder Id="RemoveAppStartMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKLM"
+                       Key="Software\erimCompany\erim-ftp"
+                       Name="StartMenuShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="erim-ftp" Level="1">
+      <ComponentGroupRef Id="BinariesWin64" />
+      <ComponentGroupRef Id="BinariesWin32" />
+      <ComponentGroupRef Id="SystemIntegration" />
+    </Feature>
+
+  </Package>
+</Wix>
