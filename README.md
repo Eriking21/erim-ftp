@@ -47,7 +47,7 @@
 | `-u` | `--user=` | `<regras>` | `::r` | Lista de contas separadas por `,` |
 | `-p` | `--port=` | `<port>` | `2121` (FTP/FTPS) / `2222` (SFTP) | Porta TCP de escuta |
 | `-d` | `--dir=` | `<caminho>` | `.` | Pasta compartilhada (chroot `/`) |
-| `-m` | `--mode=` | `ftp` \| `ftps` \| `sftp` | `ftp` | Protocolo do servidor |
+| `-m` | `--mode=` | `ftp` \| `ftps` \| `sftp` \| `daemon` | `ftp` | Protocolo do servidor (`daemon` lê config JSON via pipe `stdin`) |
 | `-s` | `--stop=` | `<port>` \| `all` | — | Encerra o servidor na porta informada (ou todos) |
 | `-l` | `--list` | *(sem valor)* | — | Lista os servidores ativos |
 | — | `--logs` | *(sem valor)* | — | Exibe logs recentes de conexões e transferências |
@@ -72,6 +72,14 @@
 Adicione suas chaves públicas `ssh-ed25519` em:
 - `%LOCALAPPDATA%\erim-ftp\authorized_keys` (Windows) ou `~/.local/share/erim-ftp/authorized_keys` (Unix)
 - ou `~/.ssh/authorized_keys`
+
+### Modo Daemon (`--mode=daemon` via pipes anônimos)
+Os servidores em segundo plano são lançados como `erim-ftp-cli --mode=daemon`, recebendo toda a configuração JSON pelo pipe `stdin` (consumo destrutivo em memória do kernel, sem expor credenciais em `argv`, variáveis de ambiente ou arquivos temporários) e devolvendo `OK` / `ERR:<motivo>` via pipe `stdout`:
+
+```powershell
+# Também pode ser integrado diretamente por scripts/ferramentas externas:
+'{"mode":"ftp","port":2121,"dir":"D:\\Downloads","users":"erim:1234:rw,::r"}' | erim-ftp-cli --mode=daemon
+```
 
 ### Exemplos
 

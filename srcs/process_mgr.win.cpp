@@ -44,7 +44,7 @@ namespace erim::proc
                 return arg;
             }
             std::wstring out = L"\"";
-            size_t bs        = 0;
+            size_t       bs  = 0;
             for (wchar_t ch : arg) {
                 if (ch == L'\\') {
                     ++bs;
@@ -81,14 +81,14 @@ namespace erim::proc
 
     std::filesystem::path get_self_executable_path() {
         std::wstring buf(32768, L'\0');
-        DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        DWORD        n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
         buf.resize(static_cast<size_t>(n));
         return std::filesystem::path(buf);
     }
 
     std::filesystem::path get_state_directory() {
         std::filesystem::path base;
-        std::string local_app = get_env_var("LOCALAPPDATA");
+        std::string           local_app = get_env_var("LOCALAPPDATA");
         if (!local_app.empty()) {
             base = std::filesystem::path(utf8_to_wide(local_app)) / L"erim-ftp";
         }
@@ -108,8 +108,8 @@ namespace erim::proc
         if (pid == 0) return false;
         HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
         if (!h) return false;
-        DWORD code = 0;
-        bool alive = (GetExitCodeProcess(h, &code) != 0 && code == STILL_ACTIVE);
+        DWORD code  = 0;
+        bool  alive = (GetExitCodeProcess(h, &code) != 0 && code == STILL_ACTIVE);
         CloseHandle(h);
         return alive;
     }
@@ -142,7 +142,7 @@ namespace erim::proc
         if (!is_process_alive(pid)) return true;
 
         std::wstring ev_name = stop_event_name(pid);
-        HANDLE ev            = OpenEventW(EVENT_MODIFY_STATE, FALSE, ev_name.c_str());
+        HANDLE       ev      = OpenEventW(EVENT_MODIFY_STATE, FALSE, ev_name.c_str());
         if (ev != nullptr) {
             SetEvent(ev);
             CloseHandle(ev);
@@ -163,37 +163,67 @@ namespace erim::proc
         return (term != 0) || !is_process_alive(pid);
     }
 
-    uint64_t spawn_detached_worker(
+    SpawnDaemonResult spawn_detached_daemon(
         const std::filesystem::path& exe_path,
         const std::vector<std::string>& args,
-        std::string_view env_users_json,
-        std::string& error_out
+        std::string_view stdin_payload,
+        int ready_timeout_ms
     ) {
+        SpawnDaemonResult res;
+
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength        = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+
+        HANDLE stdin_rd  = nullptr;
+        HANDLE stdin_wr  = nullptr;
+        HANDLE stdout_rd = nullptr;
+        HANDLE stdout_wr = nullptr;
+
+        if (!CreatePipe(&stdin_rd, &stdin_wr, &sa, 0)) {
+            res.spawn_error = "CreatePipe(stdin) failed";
+            return res;
+        }
+        if (!CreatePipe(&stdout_rd, &stdout_wr, &sa, 0)) {
+            CloseHandle(stdin_rd);
+            CloseHandle(stdin_wr);
+            res.spawn_error = "CreatePipe(stdout) failed";
+            return res;
+        }
+
+        // Parent ends must NOT be inherited by child
+        SetHandleInformation(stdin_wr, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(stdout_rd, HANDLE_FLAG_INHERIT, 0);
+
+        HANDLE nul_err = CreateFileW(
+            L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr
+        );
+
         std::wstring cmdline = quote_win_arg(exe_path.wstring());
         for (const auto& a : args) {
             cmdline.push_back(L' ');
             cmdline += quote_win_arg(utf8_to_wide(a));
         }
-
-        // Temporarily set secret ACL JSON env var so child inherits it without CLI exposure
-        SetEnvironmentVariableW(L"ERIM_FTP_USERS_JSON", utf8_to_wide(env_users_json).c_str());
-
-        STARTUPINFOW si{};
-        si.cb          = sizeof(si);
-        si.dwFlags     = STARTF_USESHOWWINDOW;
-        si.wShowWindow = SW_HIDE;
-
-        PROCESS_INFORMATION pi{};
         std::vector<wchar_t> cmd_mut(cmdline.begin(), cmdline.end());
         cmd_mut.push_back(L'\0');
 
+        STARTUPINFOW si{};
+        si.cb          = sizeof(si);
+        si.dwFlags     = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+        si.wShowWindow = SW_HIDE;
+        si.hStdInput   = stdin_rd;
+        si.hStdOutput  = stdout_wr;
+        si.hStdError   = (nul_err != INVALID_HANDLE_VALUE) ? nul_err : stdout_wr;
+
+        PROCESS_INFORMATION pi{};
         DWORD flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
         BOOL  ok    = CreateProcessW(
             exe_path.c_str(),
             cmd_mut.data(),
             nullptr,
             nullptr,
-            FALSE,
+            TRUE,
             flags,
             nullptr,
             nullptr,
@@ -201,26 +231,119 @@ namespace erim::proc
             &pi
         );
 
-        // Immediately clear secrets from parent environment
-        SetEnvironmentVariableW(L"ERIM_FTP_USERS_JSON", nullptr);
+        // Close child-side handles in parent immediately
+        CloseHandle(stdin_rd);
+        CloseHandle(stdout_wr);
+        if (nul_err != INVALID_HANDLE_VALUE) CloseHandle(nul_err);
 
         if (!ok) {
-            error_out = "CreateProcessW failed with Win32 error " + std::to_string(GetLastError());
-            return 0;
+            CloseHandle(stdin_wr);
+            CloseHandle(stdout_rd);
+            res.spawn_error = "CreateProcessW failed with Win32 error "
+                            + std::to_string(GetLastError());
+            return res;
         }
 
-        uint64_t pid = static_cast<uint64_t>(pi.dwProcessId);
+        res.pid = static_cast<uint64_t>(pi.dwProcessId);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        return pid;
+
+        // Write config JSON into ephemeral stdin pipe and close write end (sends EOF)
+        size_t off = 0;
+        while (off < stdin_payload.size()) {
+            DWORD written = 0;
+            DWORD chunk   = static_cast<DWORD>(
+                (stdin_payload.size() - off > 65536u) ? 65536u : (stdin_payload.size() - off)
+            );
+            if (!WriteFile(stdin_wr, stdin_payload.data() + off, chunk, &written, nullptr)
+                || written == 0) {
+                break;
+            }
+            off += written;
+        }
+        CloseHandle(stdin_wr);
+
+        // Read readiness response ("OK\n" or "ERR:...\n") from stdout pipe with timeout
+        auto        deadline = std::chrono::steady_clock::now()
+                             + std::chrono::milliseconds(ready_timeout_ms);
+        std::string buf;
+        while (std::chrono::steady_clock::now() < deadline) {
+            DWORD avail = 0;
+            if (!PeekNamedPipe(stdout_rd, nullptr, 0, nullptr, &avail, nullptr)) {
+                // Pipe closed by child (EOF)
+                break;
+            }
+            if (avail > 0) {
+                char  tmp[512];
+                DWORD got = 0;
+                if (!ReadFile(
+                        stdout_rd, tmp,
+                        static_cast<DWORD>(avail < sizeof(tmp) ? avail : sizeof(tmp)),
+                        &got, nullptr
+                    )
+                    || got == 0) {
+                    break;
+                }
+                buf.append(tmp, got);
+                if (buf.find('\n') != std::string::npos) break;
+            }
+            else {
+                if (!is_process_alive(res.pid)) {
+                    // Drain any final bytes
+                    DWORD final_avail = 0;
+                    if (PeekNamedPipe(stdout_rd, nullptr, 0, nullptr, &final_avail, nullptr)
+                        && final_avail > 0) {
+                        continue;
+                    }
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            }
+        }
+        CloseHandle(stdout_rd);
+
+        auto nl = buf.find('\n');
+        if (nl != std::string::npos) buf.resize(nl);
+        while (!buf.empty() && buf.back() == '\r') buf.pop_back();
+        res.ready_response = std::move(buf);
+        return res;
+    }
+
+    std::string read_all_stdin_and_close() {
+        HANDLE      h_in = GetStdHandle(STD_INPUT_HANDLE);
+        std::string out;
+        if (h_in != nullptr && h_in != INVALID_HANDLE_VALUE) {
+            char  tmp[4096];
+            DWORD got = 0;
+            while (ReadFile(h_in, tmp, sizeof(tmp), &got, nullptr) && got > 0) {
+                out.append(tmp, got);
+                if (out.size() > 1024u * 1024u) break;
+            }
+            CloseHandle(h_in);
+            SetStdHandle(STD_INPUT_HANDLE, INVALID_HANDLE_VALUE);
+        }
+        return out;
+    }
+
+    void write_ready_stdout_and_close(std::string_view line) {
+        HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (h_out != nullptr && h_out != INVALID_HANDLE_VALUE) {
+            std::string msg(line);
+            msg.push_back('\n');
+            DWORD written = 0;
+            WriteFile(h_out, msg.data(), static_cast<DWORD>(msg.size()), &written, nullptr);
+            FlushFileBuffers(h_out);
+            CloseHandle(h_out);
+            SetStdHandle(STD_OUTPUT_HANDLE, INVALID_HANDLE_VALUE);
+        }
     }
 
     std::string get_env_var(std::string_view name) {
-        std::wstring wname = utf8_to_wide(name);
-        DWORD needed       = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
+        std::wstring wname  = utf8_to_wide(name);
+        DWORD        needed = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
         if (needed == 0) return {};
         std::wstring buf(static_cast<size_t>(needed), L'\0');
-        DWORD written = GetEnvironmentVariableW(wname.c_str(), buf.data(), needed);
+        DWORD        written = GetEnvironmentVariableW(wname.c_str(), buf.data(), needed);
         buf.resize(static_cast<size_t>(written));
         return wide_to_utf8(buf);
     }

@@ -11,28 +11,28 @@ namespace erim::cli
 {
     enum class Action {
         StartServer,
+        DaemonWorker,
         ListServers,
         StopServer,
         ShowLogs,
-        Help,
-        InternalWorker
+        Help
     };
 
     enum class Mode {
         Ftp,
         Ftps,
-        Sftp
+        Sftp,
+        Daemon
     };
 
     struct CliOptions {
-        Action                      action{Action::StartServer};
-        Mode                        mode{Mode::Ftp};
+        Action                            action{Action::StartServer};
+        Mode                              mode{Mode::Ftp};
         std::vector<erim::auth::UserRule> users;
-        uint16_t                    port{0};
-        bool                        has_port{false};
-        std::filesystem::path       dir{"."};
-        std::string                 stop_target; // port number or "all"
-        std::string                 ready_file;  // internal worker handshake path
+        uint16_t                          port{0};
+        bool                              has_port{false};
+        std::filesystem::path             dir{"."};
+        std::string                       stop_target; // port number or "all"
     };
 
     std::string mode_to_string(Mode m);

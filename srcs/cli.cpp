@@ -49,17 +49,22 @@ namespace erim::cli
                 out = Mode::Sftp;
                 return true;
             }
+            if (lo == "daemon") {
+                out = Mode::Daemon;
+                return true;
+            }
             err = "Invalid mode '" + std::string(val)
-                + "'. Allowed values: ftp, ftps, sftp (default: ftp).";
+                + "'. Allowed values: ftp, ftps, sftp, daemon (default: ftp).";
             return false;
         }
     } // namespace
 
     std::string mode_to_string(Mode m) {
         switch (m) {
-            case Mode::Ftp:  return "ftp";
-            case Mode::Ftps: return "ftps";
-            case Mode::Sftp: return "sftp";
+            case Mode::Ftp:    return "ftp";
+            case Mode::Ftps:   return "ftps";
+            case Mode::Sftp:   return "sftp";
+            case Mode::Daemon: return "daemon";
         }
         return "ftp";
     }
@@ -70,10 +75,9 @@ namespace erim::cli
             return true;
         }
 
-        bool        is_worker = false;
-        bool        is_list   = false;
-        bool        is_stop   = false;
-        bool        has_user  = false;
+        bool        is_list  = false;
+        bool        is_stop  = false;
+        bool        has_user = false;
         std::string user_spec;
 
         for (int i = 1; i < argc; ++i) {
@@ -99,14 +103,6 @@ namespace erim::cli
             if (arg == "--logs") {
                 out.action = Action::ShowLogs;
                 return true;
-            }
-            if (arg == "--_worker") {
-                is_worker = true;
-                continue;
-            }
-            if (arg.starts_with("--_ready=")) {
-                out.ready_file = std::string(arg.substr(9));
-                continue;
             }
 
             // Short flags: -f <value>
@@ -179,11 +175,8 @@ namespace erim::cli
             }
         }
 
-        if (is_worker) {
-            out.action = Action::InternalWorker;
-            if (!out.has_port) {
-                out.port = (out.mode == Mode::Sftp) ? 2222 : 2121;
-            }
+        if (out.mode == Mode::Daemon) {
+            out.action = Action::DaemonWorker;
             return true;
         }
 
@@ -225,6 +218,7 @@ namespace erim::cli
         std::cout
             << "\n" << BOLD << "Uso:" << NC << "\n"
             << "  erim-ftp-cli [opcoes]\n"
+            << "  erim-ftp-cli --mode=daemon          (le config JSON via pipe stdin)\n"
             << "  erim-ftp-cli -l | --list\n"
             << "  erim-ftp-cli -s <port|all> | --stop=<port|all>\n"
             << "  erim-ftp-gui                        (abre a interface grafica)\n\n"
@@ -236,7 +230,7 @@ namespace erim::cli
             << "  " << CYAN << "-d <caminho>     --dir=<caminho>" << NC
             << "      Pasta compartilhada / chroot (padrao: .)\n"
             << "  " << CYAN << "-m <modo>        --mode=<modo>" << NC
-            << "        Modo: ftp | ftps | sftp (padrao: ftp)\n"
+            << "        Modo: ftp | ftps | sftp | daemon (padrao: ftp)\n"
             << "  " << CYAN << "-s <port|all>    --stop=<port|all>" << NC
             << "    Encerra servidor na porta informada (ou todos)\n"
             << "  " << CYAN << "-l               --list" << NC
@@ -257,6 +251,7 @@ namespace erim::cli
             << "  erim-ftp-cli --user=erim:1234:rw,::r,gustavo,jose:pass,*:magic_code:r -d D:\\Downloads\n"
             << "  erim-ftp-cli -u erim:1234:rw -m sftp -p 2222 -d D:\\Downloads\n"
             << "  erim-ftp-cli -l\n"
+            << "  erim-ftp-cli --logs\n"
             << "  erim-ftp-cli -s 2121\n\n";
     }
 }

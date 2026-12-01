@@ -8,42 +8,114 @@
 #include "server_launcher.hpp"
 #include "sftp_server.hpp"
 
-#include <fstream>
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <nlohmann/json.hpp>
 #include <string>
 
 namespace
 {
-    void write_ready_status(const std::string& path, const std::string& status) {
-        if (path.empty()) return;
-        std::ofstream fout(path, std::ios::out | std::ios::trunc);
-        if (fout) {
-            fout << status;
-            fout.flush();
-        }
+    std::filesystem::path utf8_to_path(std::string_view s) {
+        std::u8string u8(
+            reinterpret_cast<const char8_t*>(s.data()),
+            reinterpret_cast<const char8_t*>(s.data() + s.size())
+        );
+        return std::filesystem::path(u8);
     }
 
-    int run_internal_worker(const erim::cli::CliOptions& opts) {
+    int run_daemon_worker() {
         erim::proc::init_stop_signal();
 
-        erim::server::ServerConfig cfg;
-        cfg.bind_host = "0.0.0.0";
-        cfg.port      = opts.port;
-        cfg.root_dir  = opts.dir;
-        cfg.use_ftps  = (opts.mode == erim::cli::Mode::Ftps);
-
-        std::string users_json = erim::proc::get_env_var("ERIM_FTP_USERS_JSON");
-        if (!erim::auth::deserialize_rules_json(users_json, cfg.users)) {
-            write_ready_status(opts.ready_file, "ERR:Missing or invalid user ACL in worker env");
+        // Consumes config JSON from ephemeral stdin pipe and destroys kernel buffer
+        std::string raw_json = erim::proc::read_all_stdin_and_close();
+        if (raw_json.empty()) {
+            erim::proc::write_ready_stdout_and_close("ERR:Config JSON vazio no stdin");
             return 1;
         }
 
+        erim::server::ServerConfig cfg;
+        std::string                mode_str = "ftp";
+
+        try {
+            auto j = nlohmann::json::parse(raw_json);
+            if (!j.is_object()) {
+                erim::proc::write_ready_stdout_and_close("ERR:Config JSON deve ser um objeto");
+                return 1;
+            }
+
+            mode_str = j.value("mode", std::string{"ftp"});
+            std::transform(mode_str.begin(), mode_str.end(), mode_str.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+            if (mode_str != "ftp" && mode_str != "ftps" && mode_str != "sftp") {
+                erim::proc::write_ready_stdout_and_close(
+                    "ERR:Modo invalido no JSON ('" + mode_str + "'). Use ftp, ftps ou sftp."
+                );
+                return 1;
+            }
+
+            int default_port = (mode_str == "sftp") ? 2222 : 2121;
+            int port_val     = j.value("port", default_port);
+            if (port_val < 1 || port_val > 65535) {
+                erim::proc::write_ready_stdout_and_close("ERR:Porta invalida no JSON (1..65535)");
+                return 1;
+            }
+
+            std::string dir_str = j.value("dir", std::string{"."});
+            cfg.bind_host       = "0.0.0.0";
+            cfg.port            = static_cast<uint16_t>(port_val);
+            cfg.root_dir        = utf8_to_path(dir_str);
+            cfg.use_ftps        = (mode_str == "ftps");
+
+            std::error_code ec;
+            if (!std::filesystem::exists(cfg.root_dir, ec)
+                || !std::filesystem::is_directory(cfg.root_dir, ec)) {
+                erim::proc::write_ready_stdout_and_close("ERR:Pasta invalida: " + dir_str);
+                return 1;
+            }
+
+            if (j.contains("users")) {
+                if (j["users"].is_array()) {
+                    for (const auto& item : j["users"]) {
+                        if (!item.is_object()) continue;
+                        erim::auth::UserRule r;
+                        r.username    = item.value("u", std::string{});
+                        r.password    = item.value("p", std::string{});
+                        r.allow_write = item.value("w", false);
+                        cfg.users.push_back(std::move(r));
+                    }
+                }
+                else if (j["users"].is_string()) {
+                    std::string uerr;
+                    if (!erim::auth::parse_user_rules(
+                            j["users"].get<std::string>(), cfg.users, uerr
+                        )) {
+                        erim::proc::write_ready_stdout_and_close("ERR:" + uerr);
+                        return 1;
+                    }
+                }
+            }
+            if (cfg.users.empty()) {
+                cfg.users.push_back(erim::auth::UserRule{"", "", false}); // default ::r
+            }
+        }
+        catch (const std::exception& e) {
+            erim::proc::write_ready_stdout_and_close(std::string("ERR:JSON invalido: ") + e.what());
+            return 1;
+        }
+
+        // Wipe raw JSON string containing passwords from heap memory
+        std::fill(raw_json.begin(), raw_json.end(), '\0');
+        raw_json.clear();
+
         auto on_ready = [&](bool ok, const std::string& err) {
-            write_ready_status(opts.ready_file, ok ? "OK" : ("ERR:" + err));
+            erim::proc::write_ready_stdout_and_close(ok ? "OK" : ("ERR:" + err));
         };
 
-        int rc = (opts.mode == erim::cli::Mode::Sftp)
+        int rc = (mode_str == "sftp")
                    ? erim::server::run_sftp_server(cfg, on_ready)
                    : erim::server::run_ftp_server(cfg, on_ready);
 
@@ -169,8 +241,8 @@ int main(int argc, char* argv[]) {
             return cmd_stop(opts.stop_target);
         case erim::cli::Action::ShowLogs:
             return cmd_logs();
-        case erim::cli::Action::InternalWorker:
-            return run_internal_worker(opts);
+        case erim::cli::Action::DaemonWorker:
+            return run_daemon_worker();
         case erim::cli::Action::StartServer:
             return cmd_start(opts);
     }

@@ -14,6 +14,12 @@
 
 namespace erim::proc
 {
+    struct SpawnDaemonResult {
+        uint64_t    pid{0};
+        std::string ready_response;
+        std::string spawn_error;
+    };
+
     std::filesystem::path get_self_executable_path();
     std::filesystem::path get_state_directory();
     uint64_t get_current_pid() noexcept;
@@ -27,13 +33,20 @@ namespace erim::proc
     // Gracefully stops PID, falling back to forced termination after timeout
     bool stop_process(uint64_t pid, int graceful_timeout_ms = 2000);
 
-    // Spawns detached daemon worker passing serialized user ACL JSON via env var
-    uint64_t spawn_detached_worker(
+    // Spawns detached daemon, writes config payload via ephemeral stdin pipe,
+    // and reads single readiness line ("OK" / "ERR:...") from stdout pipe.
+    SpawnDaemonResult spawn_detached_daemon(
         const std::filesystem::path& exe_path,
         const std::vector<std::string>& args,
-        std::string_view env_users_json,
-        std::string& error_out
+        std::string_view stdin_payload,
+        int ready_timeout_ms = 5000
     );
+
+    // Daemon worker side: reads all bytes from stdin pipe and closes handle (destroying buffer)
+    std::string read_all_stdin_and_close();
+
+    // Daemon worker side: writes readiness line to stdout pipe and closes handle
+    void write_ready_stdout_and_close(std::string_view line);
 
     std::string get_env_var(std::string_view name);
 }

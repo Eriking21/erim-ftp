@@ -3,16 +3,16 @@
 #include "net_socket.hpp"
 #include "process_mgr.hpp"
 
-#include <chrono>
 #include <filesystem>
-#include <fstream>
-#include <thread>
+#include <nlohmann/json.hpp>
 #include <vector>
 
 namespace erim::launcher
 {
     namespace
     {
+        using json = nlohmann::json;
+
         std::string path_to_utf8(const std::filesystem::path& p) {
             auto u8 = p.u8string();
             return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
@@ -35,6 +35,11 @@ namespace erim::launcher
 
     StartResult start_server_daemon(const StartRequest& req) {
         StartResult res;
+
+        if (req.mode == erim::cli::Mode::Daemon) {
+            res.error = "Modo 'daemon' nao pode ser usado como protocolo interno.";
+            return res;
+        }
 
         if (req.port == 0) {
             res.error = "Porta invalida (use 1..65535).";
@@ -66,53 +71,41 @@ namespace erim::launcher
             return res;
         }
 
-        auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
-        auto ready_path = erim::proc::get_state_directory()
-                        / ("ready_" + std::to_string(erim::proc::get_current_pid())
-                           + "_" + std::to_string(nonce) + ".tmp");
+        std::string mode_str = erim::cli::mode_to_string(req.mode);
+        std::string dir_utf8 = path_to_utf8(abs_dir);
 
-        std::string mode_str   = erim::cli::mode_to_string(req.mode);
-        std::string dir_utf8   = path_to_utf8(abs_dir);
-        std::string ready_str  = path_to_utf8(ready_path);
-        std::string users_json = erim::auth::serialize_rules_json(users);
-
-        std::vector<std::string> worker_args = {
-            "--_worker",
-            "--_ready=" + ready_str,
-            "--mode=" + mode_str,
-            "--port=" + std::to_string(req.port),
-            "--dir=" + dir_utf8
+        // Build complete daemon config JSON sent strictly via ephemeral stdin pipe
+        json users_arr = json::array();
+        for (const auto& u : users) {
+            users_arr.push_back({
+                {"u", u.username},
+                {"p", u.password},
+                {"w", u.allow_write}
+            });
+        }
+        json cfg_json = {
+            {"mode", mode_str},
+            {"port", req.port},
+            {"dir", dir_utf8},
+            {"users", users_arr}
         };
 
-        std::string spawn_err;
-        uint64_t    pid = erim::proc::spawn_detached_worker(
-            worker_exe, worker_args, users_json, spawn_err
+        auto spawned = erim::proc::spawn_detached_daemon(
+            worker_exe,
+            {"--mode=daemon"},
+            cfg_json.dump(),
+            5000
         );
-        if (pid == 0) {
-            res.error = "Falha ao iniciar processo em segundo plano: " + spawn_err;
+
+        if (spawned.pid == 0) {
+            res.error = "Falha ao iniciar processo em segundo plano: " + spawned.spawn_error;
             return res;
         }
 
-        std::string status;
-        auto        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (std::chrono::steady_clock::now() < deadline) {
-            if (std::filesystem::exists(ready_path, ec)) {
-                std::ifstream fin(ready_path);
-                if (fin) {
-                    std::getline(fin, status);
-                    if (!status.empty()) break;
-                }
-            }
-            if (!erim::proc::is_process_alive(pid)) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(25));
-        }
-
-        std::filesystem::remove(ready_path, ec);
-
-        if (status != "OK") {
-            erim::proc::stop_process(pid, 500);
-            if (status.starts_with("ERR:")) {
-                res.error = status.substr(4);
+        if (spawned.ready_response != "OK") {
+            erim::proc::stop_process(spawned.pid, 500);
+            if (spawned.ready_response.starts_with("ERR:")) {
+                res.error = spawned.ready_response.substr(4);
             }
             else {
                 res.error = "Servidor nao respondeu ao inicializar na porta "
@@ -121,7 +114,7 @@ namespace erim::launcher
             return res;
         }
 
-        res.record.pid           = pid;
+        res.record.pid           = spawned.pid;
         res.record.port          = req.port;
         res.record.mode          = mode_str;
         res.record.users_summary = erim::auth::format_rules_summary(users);
