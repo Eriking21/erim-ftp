@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 
 #include "csprng.hpp"
@@ -23,6 +24,19 @@ namespace erim::crypto
         std::span<const uint8_t> key,
         std::span<const uint8_t> data
     ) noexcept;
+
+    // RFC 2898 / RFC 8018 PBKDF2-HMAC-SHA256 (32-byte derived key)
+    Hash256 pbkdf2_hmac_sha256(
+        std::string_view password,
+        std::span<const uint8_t> salt,
+        uint32_t iterations = 10000
+    ) noexcept;
+
+    void secure_wipe(void* ptr, size_t len) noexcept;
+    void secure_wipe(std::string& s) noexcept;
+
+    std::string to_hex(std::span<const uint8_t> bytes);
+    bool from_hex(std::string_view hex, uint8_t* out, size_t out_len) noexcept;
 
     bool constant_time_eq(
         std::span<const uint8_t> a,

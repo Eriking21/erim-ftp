@@ -1092,6 +1092,7 @@ namespace erim::server
                         std::string pass;
                         if (r.get_u8(change) && r.get_str(pass)) {
                             auth = erim::auth::authenticate_password(cfg.users, user, pass);
+                            erim::crypto::secure_wipe(pass);
                         }
                     }
                     else if (method == "publickey") {

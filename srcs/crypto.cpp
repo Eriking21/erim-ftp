@@ -598,6 +598,82 @@ namespace erim::crypto
         return sha256(outer);
     }
 
+    Hash256 pbkdf2_hmac_sha256(
+        std::string_view password,
+        std::span<const uint8_t> salt,
+        uint32_t iterations
+    ) noexcept {
+        if (iterations == 0) iterations = 1;
+        std::span<const uint8_t> key(
+            reinterpret_cast<const uint8_t*>(password.data()), password.size()
+        );
+
+        std::vector<uint8_t> salt_block(salt.size() + 4);
+        if (!salt.empty()) {
+            std::memcpy(salt_block.data(), salt.data(), salt.size());
+        }
+        // Block index = 1 (big-endian) for 32-byte derived key
+        salt_block[salt.size() + 0] = 0;
+        salt_block[salt.size() + 1] = 0;
+        salt_block[salt.size() + 2] = 0;
+        salt_block[salt.size() + 3] = 1;
+
+        Hash256 u = hmac_sha256(key, salt_block);
+        Hash256 t = u;
+        for (uint32_t i = 1; i < iterations; ++i) {
+            u = hmac_sha256(key, u);
+            for (size_t b = 0; b < 32; ++b) {
+                t[b] ^= u[b];
+            }
+        }
+        secure_wipe(u.data(), u.size());
+        secure_wipe(salt_block.data(), salt_block.size());
+        return t;
+    }
+
+    void secure_wipe(void* ptr, size_t len) noexcept {
+        if (!ptr || len == 0) return;
+        volatile uint8_t* p = static_cast<volatile uint8_t*>(ptr);
+        for (size_t i = 0; i < len; ++i) {
+            p[i] = 0;
+        }
+    }
+
+    void secure_wipe(std::string& s) noexcept {
+        if (!s.empty()) {
+            secure_wipe(s.data(), s.size());
+            s.clear();
+        }
+    }
+
+    std::string to_hex(std::span<const uint8_t> bytes) {
+        static constexpr char kHex[] = "0123456789abcdef";
+        std::string           out;
+        out.reserve(bytes.size() * 2);
+        for (uint8_t b : bytes) {
+            out.push_back(kHex[(b >> 4) & 0x0Fu]);
+            out.push_back(kHex[b & 0x0Fu]);
+        }
+        return out;
+    }
+
+    bool from_hex(std::string_view hex, uint8_t* out, size_t out_len) noexcept {
+        if (hex.size() != out_len * 2) return false;
+        auto nibble = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+        };
+        for (size_t i = 0; i < out_len; ++i) {
+            int hi = nibble(hex[2 * i]);
+            int lo = nibble(hex[2 * i + 1]);
+            if (hi < 0 || lo < 0) return false;
+            out[i] = static_cast<uint8_t>((hi << 4) | lo);
+        }
+        return true;
+    }
+
     bool constant_time_eq(
         std::span<const uint8_t> a,
         std::span<const uint8_t> b
@@ -901,6 +977,17 @@ namespace erim::crypto
         Sig64 bad_sig = ed_sig;
         bad_sig[0] ^= 0x01u;
         if (ed25519_verify(ed_pub, {}, bad_sig)) return false;
+
+        // 4. PBKDF2-HMAC-SHA256 RFC test vector ("password", "salt", c=1)
+        const uint8_t pbk_salt[4] = {'s', 'a', 'l', 't'};
+        const Hash256 pbk_out     = pbkdf2_hmac_sha256("password", pbk_salt, 1);
+        const Hash256 pbk_exp     = {
+            0x12, 0x0f, 0xb6, 0xcf, 0xfc, 0xf8, 0xb3, 0x2c,
+            0x43, 0xe7, 0x22, 0x52, 0x56, 0xc4, 0xf8, 0x37,
+            0xa8, 0x65, 0x48, 0xc9, 0x2c, 0xcc, 0x35, 0x48,
+            0x08, 0x05, 0x98, 0x7c, 0xb7, 0x0b, 0xe1, 0x7b
+        };
+        if (pbk_out != pbk_exp) return false;
 
         return true;
     }

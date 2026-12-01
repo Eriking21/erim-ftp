@@ -48,7 +48,7 @@ namespace erim::launcher
 
         auto users = req.users;
         if (users.empty()) {
-            users.push_back(erim::auth::UserRule{"", "", false}); // default ::r
+            users.push_back(erim::auth::UserRule::make_anonymous(false)); // default ::r
         }
 
         std::error_code ec;
@@ -74,20 +74,12 @@ namespace erim::launcher
         std::string mode_str = erim::cli::mode_to_string(req.mode);
         std::string dir_utf8 = path_to_utf8(abs_dir);
 
-        // Build complete daemon config JSON sent strictly via ephemeral stdin pipe
-        json users_arr = json::array();
-        for (const auto& u : users) {
-            users_arr.push_back({
-                {"u", u.username},
-                {"p", u.password},
-                {"w", u.allow_write}
-            });
-        }
+        // Build daemon config JSON with salted PBKDF2 hashes only (zero plaintext over pipe)
         json cfg_json = {
             {"mode", mode_str},
             {"port", req.port},
             {"dir", dir_utf8},
-            {"users", users_arr}
+            {"users", json::parse(erim::auth::serialize_rules_json(users))}
         };
 
         auto spawned = erim::proc::spawn_detached_daemon(

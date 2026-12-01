@@ -313,6 +313,8 @@ namespace erim::server
                         continue;
                     }
                     auto auth = erim::auth::authenticate_password(cfg.users, s.pending_user, arg);
+                    erim::crypto::secure_wipe(arg);
+                    erim::crypto::secure_wipe(line);
                     if (auth.authenticated) {
                         s.authenticated = true;
                         s.vfs           = erim::vfs::ChrootVfs(cfg.root_dir, auth.allow_write);

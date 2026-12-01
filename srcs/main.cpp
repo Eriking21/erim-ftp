@@ -79,37 +79,34 @@ namespace
 
             if (j.contains("users")) {
                 if (j["users"].is_array()) {
-                    for (const auto& item : j["users"]) {
-                        if (!item.is_object()) continue;
-                        erim::auth::UserRule r;
-                        r.username    = item.value("u", std::string{});
-                        r.password    = item.value("p", std::string{});
-                        r.allow_write = item.value("w", false);
-                        cfg.users.push_back(std::move(r));
+                    if (!erim::auth::deserialize_rules_json(j["users"].dump(), cfg.users)) {
+                        erim::proc::write_ready_stdout_and_close("ERR:Lista de usuarios invalida no JSON");
+                        return 1;
                     }
                 }
                 else if (j["users"].is_string()) {
+                    std::string uspec = j["users"].get<std::string>();
                     std::string uerr;
-                    if (!erim::auth::parse_user_rules(
-                            j["users"].get<std::string>(), cfg.users, uerr
-                        )) {
+                    bool        ok = erim::auth::parse_user_rules(uspec, cfg.users, uerr);
+                    erim::crypto::secure_wipe(uspec);
+                    if (!ok) {
                         erim::proc::write_ready_stdout_and_close("ERR:" + uerr);
                         return 1;
                     }
                 }
             }
             if (cfg.users.empty()) {
-                cfg.users.push_back(erim::auth::UserRule{"", "", false}); // default ::r
+                cfg.users.push_back(erim::auth::UserRule::make_anonymous(false)); // default ::r
             }
         }
         catch (const std::exception& e) {
+            erim::crypto::secure_wipe(raw_json);
             erim::proc::write_ready_stdout_and_close(std::string("ERR:JSON invalido: ") + e.what());
             return 1;
         }
 
-        // Wipe raw JSON string containing passwords from heap memory
-        std::fill(raw_json.begin(), raw_json.end(), '\0');
-        raw_json.clear();
+        // Securely wipe raw JSON buffer from heap memory before entering accept loop
+        erim::crypto::secure_wipe(raw_json);
 
         auto on_ready = [&](bool ok, const std::string& err) {
             erim::proc::write_ready_stdout_and_close(ok ? "OK" : ("ERR:" + err));

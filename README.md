@@ -73,8 +73,10 @@ Adicione suas chaves públicas `ssh-ed25519` em:
 - `%LOCALAPPDATA%\erim-ftp\authorized_keys` (Windows) ou `~/.local/share/erim-ftp/authorized_keys` (Unix)
 - ou `~/.ssh/authorized_keys`
 
-### Modo Daemon (`--mode=daemon` via pipes anônimos)
-Os servidores em segundo plano são lançados como `erim-ftp-cli --mode=daemon`, recebendo toda a configuração JSON pelo pipe `stdin` (consumo destrutivo em memória do kernel, sem expor credenciais em `argv`, variáveis de ambiente ou arquivos temporários) e devolvendo `OK` / `ERR:<motivo>` via pipe `stdout`:
+### Modo Daemon (`--mode=daemon` via pipes anônimos + PBKDF2-HMAC-SHA256)
+Os servidores em segundo plano são lançados como `erim-ftp-cli --mode=daemon`:
+- **Salt aleatório por usuário a cada lançamento:** antes mesmo de enviar o JSON pelo pipe `stdin`, cada senha recebe um **salt CSPRNG único de 32 bytes** e é derivada com **PBKDF2-HMAC-SHA256 (10.000 iterações)** — nenhuma senha em texto puro trafega pelo pipe nem fica na RAM do daemon.
+- **Pipes efêmeros:** o `stdin` é consumido e destruído no kernel ao iniciar, o buffer JSON é zerado com `secure_wipe`, e o daemon devolve `OK` ou `ERR:<motivo>` via pipe `stdout`.
 
 ```powershell
 # Também pode ser integrado diretamente por scripts/ferramentas externas:

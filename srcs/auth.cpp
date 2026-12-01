@@ -1,7 +1,5 @@
 #include "auth.hpp"
 
-#include "erim_crypto/crypto.hpp"
-
 #include <algorithm>
 #include <cctype>
 #include <nlohmann/json.hpp>
@@ -54,6 +52,26 @@ namespace erim::auth
         }
     } // namespace
 
+    void UserRule::set_password(std::string_view plaintext) {
+        if (plaintext.empty()) {
+            has_password = false;
+            erim::crypto::secure_wipe(salt.data(), salt.size());
+            erim::crypto::secure_wipe(pass_hash.data(), pass_hash.size());
+            return;
+        }
+        erim::crypto::random_bytes(salt.data(), salt.size());
+        pass_hash    = erim::crypto::pbkdf2_hmac_sha256(plaintext, salt, kPasswordIterations);
+        has_password = true;
+    }
+
+    bool UserRule::verify_password(std::string_view candidate) const noexcept {
+        if (!has_password) return true;
+        auto h = erim::crypto::pbkdf2_hmac_sha256(candidate, salt, kPasswordIterations);
+        bool m = erim::crypto::constant_time_eq(h, pass_hash);
+        erim::crypto::secure_wipe(h.data(), h.size());
+        return m;
+    }
+
     bool parse_user_rules(
         std::string_view spec,
         std::vector<UserRule>& out,
@@ -62,7 +80,7 @@ namespace erim::auth
         out.clear();
         spec = trim_sv(spec);
         if (spec.empty()) {
-            out.push_back(UserRule{"", "", false}); // default ::r
+            out.push_back(UserRule::make_anonymous(false)); // default ::r
             return true;
         }
 
@@ -96,10 +114,11 @@ namespace erim::auth
                 return false;
             }
 
-            UserRule rule;
+            UserRule         rule;
+            std::string_view raw_pass;
             rule.username = std::string(parts[0]);
             if (parts.size() >= 2) {
-                rule.password = std::string(parts[1]);
+                raw_pass = parts[1];
             }
             if (parts.size() == 3) {
                 if (!parse_perm(parts[2], rule.allow_write, error_out)) {
@@ -108,15 +127,19 @@ namespace erim::auth
             }
 
             // Password without username is invalid (must use *:password[:perm])
-            if (rule.username.empty() && !rule.password.empty()) {
+            if (rule.username.empty() && !raw_pass.empty()) {
                 error_out = "Senha sem usuario nao e permitida em '" + std::string(token)
-                          + "'. Use '*:" + rule.password
+                          + "'. Use '*:<senha>"
                           + (rule.allow_write ? ":rw" : ":r") + "' para qualquer usuario.";
                 return false;
             }
 
+            if (!raw_pass.empty()) {
+                rule.set_password(raw_pass);
+            }
+
             // Normalize "*" without password to anonymous ""
-            if (rule.username == "*" && rule.password.empty()) {
+            if (rule.username == "*" && !rule.has_password) {
                 rule.username.clear();
             }
 
@@ -127,7 +150,7 @@ namespace erim::auth
         }
 
         if (out.empty()) {
-            out.push_back(UserRule{"", "", false});
+            out.push_back(UserRule::make_anonymous(false));
         }
         return true;
     }
@@ -135,11 +158,16 @@ namespace erim::auth
     std::string serialize_rules_json(const std::vector<UserRule>& rules) {
         json arr = json::array();
         for (const auto& r : rules) {
-            arr.push_back({
+            json obj = {
                 {"u", r.username},
-                {"p", r.password},
-                {"w", r.allow_write}
-            });
+                {"w", r.allow_write},
+                {"hp", r.has_password}
+            };
+            if (r.has_password) {
+                obj["s"] = erim::crypto::to_hex(r.salt);
+                obj["h"] = erim::crypto::to_hex(r.pass_hash);
+            }
+            arr.push_back(std::move(obj));
         }
         return arr.dump();
     }
@@ -153,8 +181,24 @@ namespace erim::auth
                 if (!item.is_object()) continue;
                 UserRule r;
                 r.username    = item.value("u", std::string{});
-                r.password    = item.value("p", std::string{});
                 r.allow_write = item.value("w", false);
+
+                if (item.value("hp", false) && item.contains("s") && item.contains("h")) {
+                    std::string s_hex = item.value("s", std::string{});
+                    std::string h_hex = item.value("h", std::string{});
+                    if (!erim::crypto::from_hex(s_hex, r.salt.data(), r.salt.size())
+                        || !erim::crypto::from_hex(h_hex, r.pass_hash.data(), r.pass_hash.size())) {
+                        return false;
+                    }
+                    r.has_password = true;
+                }
+                else if (item.contains("p") && item["p"].is_string()) {
+                    std::string plain = item["p"].get<std::string>();
+                    if (!plain.empty()) {
+                        r.set_password(plain);
+                        erim::crypto::secure_wipe(plain);
+                    }
+                }
                 out.push_back(std::move(r));
             }
             return !out.empty();
@@ -176,7 +220,7 @@ namespace erim::auth
             else if (r.is_wildcard_pass()) {
                 out += std::string("*:***:").append(perm);
             }
-            else if (r.password.empty()) {
+            else if (!r.has_password) {
                 out += r.username + "(" + perm + ")";
             }
             else {
@@ -195,7 +239,7 @@ namespace erim::auth
             for (const auto& r : rules) {
                 if (r.is_exact_user()
                     && erim::crypto::constant_time_eq(r.username, username)
-                    && r.password.empty()) {
+                    && !r.has_password) {
                     return {true, r.allow_write, r.username};
                 }
             }
@@ -221,8 +265,7 @@ namespace erim::auth
             for (const auto& r : rules) {
                 if (r.is_exact_user()
                     && erim::crypto::constant_time_eq(r.username, username)) {
-                    if (r.password.empty()
-                        || erim::crypto::constant_time_eq(r.password, password)) {
+                    if (r.verify_password(password)) {
                         return {true, r.allow_write, r.username};
                     }
                 }
@@ -232,8 +275,7 @@ namespace erim::auth
 
         // 2. Wildcard user with password (*:magic_code[:perm])
         for (const auto& r : rules) {
-            if (r.is_wildcard_pass()
-                && erim::crypto::constant_time_eq(r.password, password)) {
+            if (r.is_wildcard_pass() && r.verify_password(password)) {
                 return {true, r.allow_write, "*"};
             }
         }
