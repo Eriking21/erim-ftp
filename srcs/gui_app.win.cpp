@@ -640,14 +640,14 @@ namespace erim::gui
 
                 lbl_users_spec = add(L"STATIC", L"Contas", SS_LEFT | SS_CENTERIMAGE, 0, 0, font_bold);
                 edit_users_spec = add(
-                    L"EDIT", L"::r", ES_AUTOHSCROLL | WS_TABSTOP, 0, kIdEditUsersSpec, font_ui
+                    L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 0, kIdEditUsersSpec, font_ui
                 );
                 SendMessageW(
                     edit_users_spec, EM_SETCUEBANNER, FALSE,
-                    reinterpret_cast<LPARAM>(L"::r (anonimo) ou erim:1234:rw,gustavo,*:code:r")
+                    reinterpret_cast<LPARAM>(L"vazio = ::r (anonimo)  |  ex: erim:1234:rw,gustavo,*:code:r")
                 );
                 btn_clear_users = add_custom_btn(
-                    hinst, L"Reset ::r", kIdBtnClearUsers, BtnStyle::Neutral, BtnIcon::Refresh
+                    hinst, L"Limpar", kIdBtnClearUsers, BtnStyle::Neutral, BtnIcon::Refresh
                 );
 
                 lbl_add_user = add(L"STATIC", L"Usuario", SS_LEFT | SS_CENTERIMAGE, 0, 0, font_bold);
@@ -1324,8 +1324,8 @@ namespace erim::gui
             }
 
             void on_clear_users() {
-                SetWindowTextW(edit_users_spec, L"::r");
-                set_status(L"Contas redefinidas para o padrao ::r (anonimo somente leitura).");
+                SetWindowTextW(edit_users_spec, L"");
+                set_status(L"Campo de contas limpo (vazio usa o padrao ::r).");
             }
 
             void on_add_rule() {
