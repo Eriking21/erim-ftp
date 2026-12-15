@@ -2,7 +2,7 @@
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
 
   <Package Name="erim-ftp"
-           Manufacturer="erimCompany"
+           Manufacturer="ErimCompany"
            Version="$(var.Version)"
            UpgradeCode="6F4C8B1E-9A2D-4E7B-B3C1-8D5E2F1A4C90"
            Scope="perMachine"
@@ -10,7 +10,7 @@
            InstallerVersion="500"
            Compressed="yes">
 
-    <SummaryInformation Description="erim-ftp — Servidor nativo FTP / FTPS / SFTP (win64 + win32) · Copyright © 2026 erimCompany" />
+    <SummaryInformation Description="erim-ftp — Servidor nativo FTP / FTPS / SFTP (win64 + win32) · Copyright © 2026 ErimCompany" />
     <MajorUpgrade DowngradeErrorMessage="Uma versão mais recente do [ProductName] já está instalada." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
@@ -22,9 +22,9 @@
 
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
 
-    <!-- Default directory: C:\Program Files\erimCompany\erim-ftp on both 64-bit and 32-bit Windows -->
+    <!-- Default directory: C:\Program Files\ErimCompany\erim-ftp on both 64-bit and 32-bit Windows -->
     <StandardDirectory Id="ProgramFilesFolder">
-      <Directory Id="CompanyFolder" Name="erimCompany">
+      <Directory Id="CompanyFolder" Name="ErimCompany">
         <Directory Id="INSTALLFOLDER" Name="erim-ftp" />
       </Directory>
     </StandardDirectory>
@@ -36,12 +36,12 @@
                  Condition="INSTALLFOLDER" />
 
     <SetDirectory Id="INSTALLFOLDER"
-                  Value="[WindowsVolume]Program Files\erimCompany\erim-ftp"
+                  Value="[WindowsVolume]Program Files\ErimCompany\erim-ftp"
                   Condition="VersionNT64 AND NOT Installed AND NOT USER_SET_INSTALLFOLDER" />
 
-    <!-- Start Menu shortcut under erimCompany -->
+    <!-- Start Menu shortcut under ErimCompany -->
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="AppStartMenuFolder" Name="erimCompany" />
+      <Directory Id="AppStartMenuFolder" Name="ErimCompany" />
     </StandardDirectory>
 
     <!-- Windows 64-bit binaries (installed automatically on 64-bit Windows) -->
@@ -75,7 +75,7 @@
                      Action="set"
                      System="yes" />
         <RegistryValue Root="HKLM"
-                       Key="Software\erimCompany\erim-ftp"
+                       Key="Software\ErimCompany\erim-ftp"
                        Name="InstallDir"
                        Type="string"
                        Value="[INSTALLFOLDER]"
@@ -96,7 +96,7 @@
                   Arguments="/x [ProductCode]" />
         <RemoveFolder Id="RemoveAppStartMenuFolder" On="uninstall" />
         <RegistryValue Root="HKLM"
-                       Key="Software\erimCompany\erim-ftp"
+                       Key="Software\ErimCompany\erim-ftp"
                        Name="StartMenuShortcut"
                        Type="integer"
                        Value="1"

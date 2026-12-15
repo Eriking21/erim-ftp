@@ -39,8 +39,8 @@ Baixe o instalador ou o pacote portátil em **[GitHub Releases](https://github.c
 
 - **Instalador universal `.msi` (`erim-ftp-v1.4.0-windows-setup.msi`):**
   - Único pacote que detecta automaticamente **Windows 64-bit (`win64`)** ou **Windows 32-bit (`win32`)**.
-  - Diretório padrão **`C:\Program Files\erimCompany\erim-ftp`** (com opção de escolher outro diretório na instalação).
-  - Adiciona automaticamente ao **`PATH` do sistema**, cria atalhos no Menu Iniciar (`erimCompany → erim-ftp` e `Desinstalar erim-ftp`) e registra o desinstalador nativo em *Aplicativos Instalados* (removendo binários, atalhos e `PATH` ao desinstalar).
+  - Diretório padrão **`C:\Program Files\ErimCompany\erim-ftp`** (com opção de escolher outro diretório na instalação).
+  - Adiciona automaticamente ao **`PATH` do sistema**, cria atalhos no Menu Iniciar (`ErimCompany → erim-ftp` e `Desinstalar erim-ftp`) e registra o desinstalador nativo em *Aplicativos Instalados* (removendo binários, atalhos e `PATH` ao desinstalar).
 - **Pacotes portáteis `.zip` (`win64` / `win32`):** extraia e execute `erim-ftp-gui.exe` ou `erim-ftp-cli.exe` diretamente, ou rode `powershell -ExecutionPolicy Bypass -File .\install.ps1` para instalar apenas para o usuário atual (`%LOCALAPPDATA%\erim-ftp\bin`).
 
 ---

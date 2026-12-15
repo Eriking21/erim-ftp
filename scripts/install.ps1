@@ -1,11 +1,11 @@
 ﻿# Instalador opcional do erim-ftp (Windows x64)
-# Copia erim-ftp-cli.exe e erim-ftp-gui.exe para %LOCALAPPDATA%\erim-ftp\bin,
+# Copia erim-ftp-cli.exe e erim-ftp-gui.exe para %LOCALAPPDATA%\ErimCompany\erim-ftp\bin,
 # adiciona ao PATH do usuario e cria atalho no Menu Iniciar.
 
 $ErrorActionPreference = "Stop"
 
 $srcDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
-$destDir = Join-Path $env:LOCALAPPDATA "erim-ftp\bin"
+$destDir = Join-Path $env:LOCALAPPDATA "ErimCompany\erim-ftp\bin"
 
 New-Item -ItemType Directory -Force -Path $destDir | Out-Null
 

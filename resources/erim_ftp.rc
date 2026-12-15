@@ -16,11 +16,11 @@ BEGIN
     BEGIN
         BLOCK "041604b0"
         BEGIN
-            VALUE "CompanyName", "erimCompany"
+            VALUE "CompanyName", "ErimCompany"
             VALUE "FileDescription", "erim-ftp - Servidor nativo FTP / FTPS / SFTP em C++23"
             VALUE "FileVersion", "1.4.0.0"
             VALUE "InternalName", "erim-ftp"
-            VALUE "LegalCopyright", "Copyright (c) 2026 erimCompany (Eriking21). Licenca MIT."
+            VALUE "LegalCopyright", "Copyright (c) 2026 ErimCompany (Eriking21). Licenca MIT."
             VALUE "ProductName", "erim-ftp"
             VALUE "ProductVersion", "1.4.0"
         END
