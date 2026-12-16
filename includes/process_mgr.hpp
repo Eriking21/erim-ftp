@@ -32,6 +32,8 @@ namespace erim::proc
     void init_stop_signal();
     bool is_stop_requested() noexcept;
     void request_local_stop() noexcept;
+    // Rearma o sinal local (permite reiniciar o servidor in-process, ex.: drivers/ftp.dll)
+    void clear_local_stop() noexcept;
 
     // Gracefully stops PID, falling back to forced termination after timeout
     bool stop_process(uint64_t pid, int graceful_timeout_ms = 2000);

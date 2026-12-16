@@ -162,6 +162,13 @@ namespace erim::proc
         }
     }
 
+    void clear_local_stop() noexcept {
+        g_stop_flag.store(false, std::memory_order_release);
+        if (g_stop_event != nullptr) {
+            ResetEvent(g_stop_event);
+        }
+    }
+
     bool stop_process(uint64_t pid, int graceful_timeout_ms) {
         if (!is_process_alive(pid)) return true;
 

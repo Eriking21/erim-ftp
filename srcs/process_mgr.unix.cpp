@@ -95,6 +95,10 @@ namespace erim::proc
         g_stop_flag.store(true, std::memory_order_release);
     }
 
+    void clear_local_stop() noexcept {
+        g_stop_flag.store(false, std::memory_order_release);
+    }
+
     bool stop_process(uint64_t pid, int graceful_timeout_ms) {
         if (!is_process_alive(pid)) return true;
         ::kill(static_cast<pid_t>(pid), SIGTERM);
