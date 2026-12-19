@@ -92,14 +92,14 @@ namespace erim::ftp_driver
             return true;
         }
 
-        void publish_utf8_output(Snap* snap, std::string_view text) noexcept {
-            if (!snap) return;
+        void publish_utf8_output(uint8_t* key, Snap* snap, std::string_view text) noexcept {
+            if (!snap || !key) return;
             erim::tickets::TrivialVarlen<const char> vec{};
             if (!text.empty()) {
                 vec = erim::tickets::TrivialVarlen<const char>(text.data(), text.size());
                 if (!vec.ptr) return;
             }
-            snap->push(vec, Snap::Output);
+            erim::gallery::submit_write(key, snap, vec);
         }
 
         struct FtpDriverConfig {
@@ -224,10 +224,12 @@ namespace erim::ftp_driver
                     m_worker.join();
                     g_server_in_use.store(false, std::memory_order_release);
                 }
-                if (connected) {
-                    connected->push(false, Snap::Output);
+                if (connected && has_owner_key) {
+                    erim::gallery::submit_write(owner_key, connected, false);
                 }
-                publish_utf8_output(find_self_snap("ftp.status"), "stopped");
+                if (has_owner_key) {
+                    publish_utf8_output(owner_key, find_self_snap("ftp.status"), "stopped");
+                }
                 m_state.store(State::Stopped, std::memory_order_release);
                 m_published_state = State::Stopped;
             }
@@ -242,8 +244,8 @@ namespace erim::ftp_driver
                 if (st == m_published_state) return;
                 m_published_state = st;
 
-                if (connected) {
-                    connected->push(st == State::Listening, Snap::Output);
+                if (connected && has_owner_key) {
+                    erim::gallery::submit_write(owner_key, connected, st == State::Listening);
                 }
 
                 std::string text;
@@ -257,7 +259,9 @@ namespace erim::ftp_driver
                         break;
                     }
                 }
-                publish_utf8_output(find_self_snap("ftp.status"), text);
+                if (has_owner_key) {
+                    publish_utf8_output(owner_key, find_self_snap("ftp.status"), text);
+                }
             }
 
            private:
