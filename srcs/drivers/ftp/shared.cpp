@@ -200,11 +200,13 @@ namespace erim::ftp_driver
 
         class FtpVirtualDevice final : public VirtualDevice {
            public:
-            explicit FtpVirtualDevice(FtpDriverConfig cfg) : m_cfg(std::move(cfg)) {}
+            explicit FtpVirtualDevice(FtpDriverConfig cfg) : m_cfg(std::move(cfg)) {
+                bind_device<FtpVirtualDevice>();
+            }
 
-            ~FtpVirtualDevice() noexcept override { disconnect(); }
+            ~FtpVirtualDevice() noexcept { disconnect(); }
 
-            void connect() override {
+            void connect() {
                 if (m_worker.joinable()) return;
 
                 bool expected = false;
@@ -218,7 +220,7 @@ namespace erim::ftp_driver
                 m_worker = std::thread([this] { run_server(); });
             }
 
-            void disconnect() override {
+            void disconnect() {
                 if (m_worker.joinable()) {
                     erim::proc::request_local_stop();
                     m_worker.join();
@@ -234,12 +236,12 @@ namespace erim::ftp_driver
                 m_published_state = State::Stopped;
             }
 
-            void pull(SelfEntry*) override {}
-            void push(SelfEntry*, Unified_t) override {}
-            void push(SubEntry*, Unified_t) override {}
+            void pull(SelfEntry*) {}
+            void push(SelfEntry*, Unified_t) {}
+            void push(SubEntry*, Unified_t) {}
 
             // Publica o estado do servidor nos Snaps apenas na thread do host
-            void sync() override {
+            void sync() {
                 const State st = m_state.load(std::memory_order_acquire);
                 if (st == m_published_state) return;
                 m_published_state = st;
