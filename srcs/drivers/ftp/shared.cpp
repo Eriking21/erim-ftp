@@ -27,7 +27,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <mutex>
 #include <new>
 #include <string>
 #include <string_view>
@@ -256,7 +255,7 @@ namespace erim::ftp_driver
                     case State::Listening: text = "listening"; break;
                     case State::Stopped:   text = "stopped"; break;
                     case State::Error: {
-                        std::lock_guard<std::mutex> lk(m_err_mtx);
+                        // Sincronizado por m_state.load(acquire) <- m_state.store(release) (0 mutex!)
                         text = "error: " + m_error;
                         break;
                     }
@@ -273,12 +272,10 @@ namespace erim::ftp_driver
             std::thread        m_worker;
             std::atomic<State> m_state{State::Stopped};
             State              m_published_state{State::Stopped};
-            std::mutex         m_err_mtx;
             std::string        m_error;
 
             void set_status(State st, std::string_view err) {
                 if (st == State::Error) {
-                    std::lock_guard<std::mutex> lk(m_err_mtx);
                     m_error.assign(err);
                 }
                 m_state.store(st, std::memory_order_release);
