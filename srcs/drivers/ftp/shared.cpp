@@ -1,5 +1,5 @@
 // Driver Plugin VirtualDevice: drivers/ftp.dll (erim-ftp)
-// Independente de qualquer host - depende apenas do contrato erim_gallery/device_plugin.hpp.
+// Independente de qualquer host - depende apenas do contrato erim_snapshot/device_plugin.hpp.
 //   - Corre o servidor FTP / FTPS / SFTP nativo do erim-ftp numa thread de trabalho
 //     (in-process, sem daemon) enquanto o VirtualDevice estiver ligado.
 //   - conn_params: pares `chave=valor` separados por ';'
@@ -37,15 +37,15 @@ namespace erim::ftp_driver
 {
     namespace
     {
-        using erim::gallery::DeviceCreateParams;
-        using erim::gallery::DevicePluginDescriptor;
-        using erim::gallery::DevicePresetDesc;
-        using erim::gallery::DeviceRole;
-        using erim::gallery::SelfEntry;
-        using erim::gallery::Snap;
-        using erim::gallery::SubEntry;
-        using erim::gallery::Unified_t;
-        using erim::gallery::VirtualDevice;
+        using erim::snapshot::DeviceCreateParams;
+        using erim::snapshot::DevicePluginDescriptor;
+        using erim::snapshot::DevicePresetDesc;
+        using erim::snapshot::DeviceRole;
+        using erim::snapshot::SelfEntry;
+        using erim::snapshot::Snap;
+        using erim::snapshot::SubEntry;
+        using erim::snapshot::Unified_t;
+        using erim::snapshot::VirtualDevice;
 
         enum class FtpMode : uint8_t { Ftp, Ftps, Sftp };
 
@@ -98,7 +98,7 @@ namespace erim::ftp_driver
                 vec = erim::tickets::TrivialVarlen<const char>(text.data(), text.size());
                 if (!vec.ptr) return;
             }
-            erim::gallery::submit_write(key, snap, vec);
+            erim::snapshot::submit_write(key, snap, vec);
         }
 
         struct FtpDriverConfig {
@@ -226,7 +226,7 @@ namespace erim::ftp_driver
                     g_server_in_use.store(false, std::memory_order_release);
                 }
                 if (connected && has_owner_key) {
-                    erim::gallery::submit_write(owner_key, connected, false);
+                    erim::snapshot::submit_write(owner_key, connected, false);
                 }
                 if (has_owner_key) {
                     publish_utf8_output(owner_key, find_self_snap("ftp.status"), "stopped");
@@ -246,7 +246,7 @@ namespace erim::ftp_driver
                 m_published_state = st;
 
                 if (connected && has_owner_key) {
-                    erim::gallery::submit_write(owner_key, connected, st == State::Listening);
+                    erim::snapshot::submit_write(owner_key, connected, st == State::Listening);
                 }
 
                 std::string text;
@@ -355,7 +355,7 @@ namespace erim::ftp_driver
         }
 
         const DevicePluginDescriptor kFtpDescriptor{
-            .abi_version           = erim::gallery::kDevicePluginAbiVersion,
+            .abi_version           = erim::snapshot::kDevicePluginAbiVersion,
             .driver_name           = "ftp",
             .description           = "Servidor FTP / FTPS / SFTP nativo (erim-ftp) como VirtualDevice",
             .create_device         = &create_ftp_device,
@@ -366,7 +366,7 @@ namespace erim::ftp_driver
     } // namespace
 } // namespace erim::ftp_driver
 
-ERIM_DEVICE_PLUGIN_EXPORT const erim::gallery::DevicePluginDescriptor*
+ERIM_DEVICE_PLUGIN_EXPORT const erim::snapshot::DevicePluginDescriptor*
 erim_device_plugin_query() noexcept {
     return &erim::ftp_driver::kFtpDescriptor;
 }

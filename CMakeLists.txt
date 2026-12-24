@@ -98,23 +98,23 @@ foreach(tgt erim-ftp-cli erim-ftp-gui)
 endforeach()
 
 # ==============================================================================
-# 3. DRIVER PLUGIN (opcional): drivers/ftp.dll (contrato erim_gallery/device_plugin.hpp)
-#    So e gerado quando erim_gallery existe ao lado (workspace erim_projects),
+# 3. DRIVER PLUGIN (opcional): drivers/ftp.dll (contrato erim_snapshot/device_plugin.hpp)
+#    So e gerado quando erim_snapshot existe ao lado (workspace erim_projects),
 #    mantendo os builds standalone/CI do erim-ftp inalterados.
 # ==============================================================================
-set(ERIM_GALLERY_DIR "${PROJECT_SOURCE_DIR}/../erim-gallery" CACHE PATH "Path to erim_gallery repository")
+set(ERIM_SNAPSHOT_DIR "${PROJECT_SOURCE_DIR}/../erim-snapshot" CACHE PATH "Path to erim_snapshot repository")
 option(ERIM_FTP_BUILD_DRIVER "Build drivers/ftp.dll VirtualDevice plugin" ON)
 
 set(ERIM_FTP_DRIVER_TARGETS "")
-if(ERIM_FTP_BUILD_DRIVER AND EXISTS "${ERIM_GALLERY_DIR}/CMakeLists.txt")
-    if(NOT TARGET erim::gallery)
-        add_subdirectory("${ERIM_GALLERY_DIR}" "${CMAKE_BINARY_DIR}/erim_gallery")
+if(ERIM_FTP_BUILD_DRIVER AND EXISTS "${ERIM_SNAPSHOT_DIR}/CMakeLists.txt")
+    if(NOT TARGET erim::snapshot)
+        add_subdirectory("${ERIM_SNAPSHOT_DIR}" "${CMAKE_BINARY_DIR}/erim_snapshot")
     endif()
 
     include("${deps_dir}/erim_cmake_configs/build_targets.cmake")
     erim_set_build_targets("srcs/drivers")
     foreach(drv IN LISTS ERIM_BUILD_TARGETS)
-        target_link_libraries(${drv} PRIVATE erim_ftp_core erim::gallery)
+        target_link_libraries(${drv} PRIVATE erim_ftp_core erim::snapshot)
         erim_apply_compiler_options(${drv})
         set_target_properties(${drv} PROPERTIES
             PREFIX ""
@@ -132,7 +132,7 @@ if(ERIM_FTP_BUILD_DRIVER AND EXISTS "${ERIM_GALLERY_DIR}/CMakeLists.txt")
     endforeach()
     list(APPEND ERIM_FTP_DRIVER_TARGETS ${ERIM_BUILD_TARGETS})
 else()
-    message(STATUS "[erim-ftp] erim_gallery nao encontrado em '${ERIM_GALLERY_DIR}' - drivers/ftp.dll ignorado.")
+    message(STATUS "[erim-ftp] erim_snapshot nao encontrado em '${ERIM_SNAPSHOT_DIR}' - drivers/ftp.dll ignorado.")
 endif()
 
 install(TARGETS erim-ftp-cli erim-ftp-gui RUNTIME DESTINATION bin)
