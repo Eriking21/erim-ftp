@@ -9,13 +9,11 @@ if(NOT TARGET erim_ftp_core)
     )
     if(WIN32)
         list(APPEND ERIM_FTP_CORE_SRCS
-            "${CMAKE_CURRENT_SOURCE_DIR}/srcs/process_mgr.win.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/srcs/net_socket.win.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/srcs/tls_transport.win.cpp"
         )
     else()
         list(APPEND ERIM_FTP_CORE_SRCS
-            "${CMAKE_CURRENT_SOURCE_DIR}/srcs/process_mgr.unix.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/srcs/net_socket.unix.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/srcs/tls_transport.unix.cpp"
         )
@@ -48,7 +46,10 @@ endif()
 
 if(NOT TARGET erim_ftp_driver)
     if(TARGET erim::snapshot)
-        add_library(erim_ftp_driver SHARED "${CMAKE_CURRENT_SOURCE_DIR}/srcs/shared.cpp")
+        add_library(erim_ftp_driver SHARED
+            "${CMAKE_CURRENT_SOURCE_DIR}/srcs/shared.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/srcs/driver_proc_stub.cpp"
+        )
         add_library(erim::ftp_driver ALIAS erim_ftp_driver)
         target_include_directories(erim_ftp_driver PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/includes")
         target_link_libraries(erim_ftp_driver PRIVATE

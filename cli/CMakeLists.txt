@@ -1,8 +1,14 @@
-add_library(erim_ftp_app_common STATIC
+set(ERIM_FTP_APP_COMMON_SRCS
     "${CMAKE_CURRENT_SOURCE_DIR}/srcs/cli.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/srcs/registry.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/srcs/server_launcher.cpp"
 )
+if(WIN32)
+    list(APPEND ERIM_FTP_APP_COMMON_SRCS "${PROJECT_SOURCE_DIR}/driver/srcs/process_mgr.win.cpp")
+else()
+    list(APPEND ERIM_FTP_APP_COMMON_SRCS "${PROJECT_SOURCE_DIR}/driver/srcs/process_mgr.unix.cpp")
+endif()
+add_library(erim_ftp_app_common STATIC ${ERIM_FTP_APP_COMMON_SRCS})
 target_include_directories(erim_ftp_app_common PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/includes"
     "${PROJECT_SOURCE_DIR}/dependencies"
