@@ -30,7 +30,7 @@ else()
     set(ERIM_RUNTIME_OUT_DIR "${PROJECT_SOURCE_DIR}/bin")
 endif()
 
-set(ERIM_SNAPSHOT_DIR "${PROJECT_SOURCE_DIR}/../erim-snapshot" CACHE PATH "Path to erim_snapshot repository")
+set(ERIM_SNAPSHOT_DIR "${PROJECT_SOURCE_DIR}/../erim-snapshots" CACHE PATH "Path to erim_snapshot repository")
 if(ERIM_FTP_BUILD_DRIVER AND EXISTS "${ERIM_SNAPSHOT_DIR}/CMakeLists.txt")
     set(ERIM_TICKETS_BUILD_SHARED ON CACHE BOOL "" FORCE)
     set(ERIM_SNAPSHOT_BUILD_SHARED ON CACHE BOOL "" FORCE)
