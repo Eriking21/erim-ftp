@@ -1,4 +1,5 @@
 #include "sftp_server.hpp"
+#include "snapshot.hxx"
 
 #include "activity_log.hpp"
 #include "erim_crypto/crypto.hpp"
@@ -211,24 +212,27 @@ namespace erim::server
 
         HostKeyPair load_or_create_host_key() {
             HostKeyPair kp{};
-            auto        key_path = erim::proc::get_state_directory() / "host_ed25519.seed";
+            const std::string key_path =
+                (erim::proc::get_state_directory() / "host_ed25519.seed")
+                    .string();
 
-            std::ifstream fin(key_path, std::ios::in | std::ios::binary);
-            if (fin) {
-                fin.read(reinterpret_cast<char*>(kp.seed.data()), 32);
-                if (fin.gcount() == 32) {
-                    kp.pub = erim::crypto::ed25519_public_key(kp.seed);
-                    return kp;
-                }
+            uint8_t* raw   = nullptr;
+            size_t raw_len = 0u;
+            if (erim::snapshot::fs_read_all(key_path.c_str(), &raw, &raw_len)
+                && raw_len >= 32u) {
+                std::memcpy(kp.seed.data(), raw, 32u);
+                erim::snapshot::fs_free_buf(raw);
+                kp.pub = erim::crypto::ed25519_public_key(kp.seed);
+                return kp;
             }
+            if (raw) erim::snapshot::fs_free_buf(raw);
 
             erim::crypto::random_bytes(kp.seed.data(), 32);
             kp.pub = erim::crypto::ed25519_public_key(kp.seed);
 
-            std::ofstream fout(key_path, std::ios::out | std::ios::binary | std::ios::trunc);
-            if (fout) {
-                fout.write(reinterpret_cast<const char*>(kp.seed.data()), 32);
-            }
+            erim::snapshot::fs_write_atomic(
+                key_path.c_str(), kp.seed.data(), 32u
+            );
             return kp;
         }
 
@@ -272,10 +276,18 @@ namespace erim::server
             }
 
             for (const auto& p : paths) {
-                std::ifstream fin(p);
-                if (!fin) continue;
-                std::string line;
-                while (std::getline(fin, line)) {
+                uint8_t* raw   = nullptr;
+                size_t raw_len = 0u;
+                const std::string ps = p.string();
+                if (!erim::snapshot::fs_read_all(ps.c_str(), &raw, &raw_len))
+                    continue;
+                std::string_view sv((const char*)raw, raw_len);
+                size_t pos = 0u;
+                while (pos < sv.size()) {
+                    size_t nl = sv.find('\n', pos);
+                    if (nl == std::string_view::npos) nl = sv.size();
+                    std::string line(sv.substr(pos, nl - pos));
+                    pos = nl + 1u;
                     if (line.empty() || line[0] == '#') continue;
                     size_t sp1 = line.find(' ');
                     if (sp1 == std::string::npos) continue;
@@ -298,6 +310,7 @@ namespace erim::server
                         keys.push_back(k);
                     }
                 }
+                erim::snapshot::fs_free_buf(raw);
             }
             return keys;
         }
@@ -478,7 +491,12 @@ namespace erim::server
             std::string                      vpath;
             std::vector<erim::vfs::VfsEntry> dir_entries;
             size_t                           dir_index{0};
-            std::unique_ptr<std::fstream>    file;
+            struct FsCloser {
+                void operator()(void* h) const noexcept {
+                    erim::snapshot::fs_close(h);
+                }
+            };
+            std::unique_ptr<void, FsCloser>  file;
         };
 
         class SftpSession final {
@@ -664,8 +682,10 @@ namespace erim::server
                     auto        hp   = m_vfs.resolve_host(norm);
                     if (!hp) return make_status(req_id, SSH_FX_PERMISSION_DENIED, "Invalid path");
 
-                    std::error_code ec;
-                    bool            exists = std::filesystem::exists(*hp, ec);
+                    const std::string hp_s = hp->string();
+                    erim::snapshot::FsStat st{};
+                    const bool exists =
+                        erim::snapshot::fs_stat(hp_s.c_str(), &st) && st.exists;
                     if ((pflags & SSH_FXF_EXCL) && (pflags & SSH_FXF_CREAT) && exists) {
                         return make_status(req_id, SSH_FX_FAILURE, "File already exists");
                     }
@@ -673,26 +693,28 @@ namespace erim::server
                         return make_status(req_id, SSH_FX_NO_SUCH_FILE, "No such file");
                     }
 
-                    std::ios::openmode mode = std::ios::binary;
+                    uint32_t mode = erim::snapshot::kFsOpenRead;
                     if (wants_write) {
-                        mode |= std::ios::out;
-                        if (pflags & SSH_FXF_READ) mode |= std::ios::in;
-                        if (pflags & SSH_FXF_TRUNC || !exists) mode |= std::ios::trunc;
-                        if (pflags & SSH_FXF_APPEND) mode |= std::ios::app;
-                    }
-                    else {
-                        mode |= std::ios::in;
+                        if (pflags & SSH_FXF_APPEND) {
+                            mode = erim::snapshot::kFsOpenAppend;
+                        }
+                        else if ((pflags & SSH_FXF_TRUNC) || !exists) {
+                            mode = erim::snapshot::kFsOpenWriteTrunc;
+                        }
+                        else {
+                            mode = erim::snapshot::kFsOpenReadWrite;
+                        }
                     }
 
-                    auto fs = std::make_unique<std::fstream>(*hp, mode);
-                    if (!fs->is_open()) {
+                    void* fh = erim::snapshot::fs_open(hp_s.c_str(), mode);
+                    if (!fh) {
                         return make_status(req_id, SSH_FX_FAILURE, "Cannot open file");
                     }
 
                     OpenHandle oh;
                     oh.is_dir = false;
                     oh.vpath  = norm;
-                    oh.file   = std::move(fs);
+                    oh.file.reset(fh);
 
                     ByteWriter w;
                     w.put_u8(SSH_FXP_HANDLE);
@@ -712,22 +734,20 @@ namespace erim::server
                     if (it == m_handles.end() || it->second.is_dir || !it->second.file) {
                         return make_status(req_id, SSH_FX_FAILURE, "Invalid file handle");
                     }
-                    auto& f = *it->second.file;
-                    f.clear();
-                    f.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+                    void* f = it->second.file.get();
+                    erim::snapshot::fs_seek(f, (int64_t)offset, SEEK_SET);
                     size_t            to_read = std::min<size_t>(len, 32768u);
                     std::vector<char> buf(to_read);
-                    f.read(buf.data(), static_cast<std::streamsize>(to_read));
-                    std::streamsize got = f.gcount();
-                    if (got <= 0) {
+                    const size_t got = erim::snapshot::fs_read(f, buf.data(), to_read);
+                    if (got == 0u) {
                         return make_status(req_id, SSH_FX_EOF, "EOF");
                     }
 
                     ByteWriter w;
                     w.put_u8(SSH_FXP_DATA);
                     w.put_u32(req_id);
-                    w.put_u32(static_cast<uint32_t>(got));
-                    w.put_raw(buf.data(), static_cast<size_t>(got));
+                    w.put_u32((uint32_t)got);
+                    w.put_raw(buf.data(), got);
                     return w.data();
                 }
 
@@ -745,16 +765,14 @@ namespace erim::server
                     if (it == m_handles.end() || it->second.is_dir || !it->second.file) {
                         return make_status(req_id, SSH_FX_FAILURE, "Invalid file handle");
                     }
-                    auto& f = *it->second.file;
-                    f.clear();
-                    f.seekp(static_cast<std::streamoff>(offset), std::ios::beg);
-                    f.write(
-                        reinterpret_cast<const char*>(data.data()),
-                        static_cast<std::streamsize>(data.size())
-                    );
-                    f.flush();
+                    void* f = it->second.file.get();
+                    erim::snapshot::fs_seek(f, (int64_t)offset, SEEK_SET);
+                    const bool ok =
+                        (erim::snapshot::fs_write(f, data.data(), data.size())
+                         == data.size())
+                        && erim::snapshot::fs_flush(f);
                     return make_status(
-                        req_id, f ? SSH_FX_OK : SSH_FX_FAILURE, f ? "OK" : "Write failed"
+                        req_id, ok ? SSH_FX_OK : SSH_FX_FAILURE, ok ? "OK" : "Write failed"
                     );
                 }
 
@@ -771,10 +789,12 @@ namespace erim::server
                     }
                     std::string p;
                     if (!r.get_str(p)) return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
-                    auto            hp = m_vfs.resolve_host(m_vfs.normalize_virtual("/", p));
-                    std::error_code ec;
-                    if (hp && std::filesystem::is_regular_file(*hp, ec)
-                        && std::filesystem::remove(*hp, ec)) {
+                    auto hp = m_vfs.resolve_host(m_vfs.normalize_virtual("/", p));
+                    erim::snapshot::FsStat st{};
+                    const std::string hp_s = hp ? hp->string() : std::string{};
+                    if (hp && erim::snapshot::fs_stat(hp_s.c_str(), &st)
+                        && st.is_regular
+                        && erim::snapshot::fs_remove(hp_s.c_str())) {
                         return make_status(req_id, SSH_FX_OK, "OK");
                     }
                     return make_status(req_id, SSH_FX_FAILURE, "Remove failed");
@@ -786,9 +806,9 @@ namespace erim::server
                     }
                     std::string p;
                     if (!r.get_str(p)) return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
-                    auto            hp = m_vfs.resolve_host(m_vfs.normalize_virtual("/", p));
-                    std::error_code ec;
-                    if (hp && std::filesystem::create_directory(*hp, ec)) {
+                    auto hp = m_vfs.resolve_host(m_vfs.normalize_virtual("/", p));
+                    const std::string hp_s = hp ? hp->string() : std::string{};
+                    if (hp && erim::snapshot::fs_mkdir(hp_s.c_str(), false)) {
                         return make_status(req_id, SSH_FX_OK, "OK");
                     }
                     return make_status(req_id, SSH_FX_FAILURE, "Mkdir failed");
@@ -800,11 +820,14 @@ namespace erim::server
                     }
                     std::string p;
                     if (!r.get_str(p)) return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
-                    std::string     vt = m_vfs.normalize_virtual("/", p);
-                    auto            hp = m_vfs.resolve_host(vt);
-                    std::error_code ec;
-                    if (vt != "/" && hp && std::filesystem::is_directory(*hp, ec)
-                        && std::filesystem::remove(*hp, ec)) {
+                    std::string vt = m_vfs.normalize_virtual("/", p);
+                    auto        hp = m_vfs.resolve_host(vt);
+                    erim::snapshot::FsStat st{};
+                    const std::string hp_s = hp ? hp->string() : std::string{};
+                    if (vt != "/" && hp
+                        && erim::snapshot::fs_stat(hp_s.c_str(), &st)
+                        && st.is_dir
+                        && erim::snapshot::fs_remove(hp_s.c_str())) {
                         return make_status(req_id, SSH_FX_OK, "OK");
                     }
                     return make_status(req_id, SSH_FX_FAILURE, "Rmdir failed");
@@ -818,12 +841,13 @@ namespace erim::server
                     if (!r.get_str(oldp) || !r.get_str(newp)) {
                         return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
                     }
-                    auto            hp1 = m_vfs.resolve_host(m_vfs.normalize_virtual("/", oldp));
-                    auto            hp2 = m_vfs.resolve_host(m_vfs.normalize_virtual("/", newp));
-                    std::error_code ec;
-                    if (hp1 && hp2) {
-                        std::filesystem::rename(*hp1, *hp2, ec);
-                        if (!ec) return make_status(req_id, SSH_FX_OK, "OK");
+                    auto hp1 = m_vfs.resolve_host(m_vfs.normalize_virtual("/", oldp));
+                    auto hp2 = m_vfs.resolve_host(m_vfs.normalize_virtual("/", newp));
+                    if (hp1 && hp2
+                        && erim::snapshot::fs_rename(
+                            hp1->string().c_str(), hp2->string().c_str()
+                        )) {
+                        return make_status(req_id, SSH_FX_OK, "OK");
                     }
                     return make_status(req_id, SSH_FX_FAILURE, "Rename failed");
                 }

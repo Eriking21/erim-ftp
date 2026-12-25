@@ -179,11 +179,16 @@ namespace erim::ftp_driver
             out.server.use_ftps = (out.mode == FtpMode::Ftps);
 
             if (out.server.root_dir.empty()) {
-                std::error_code ec;
-                out.server.root_dir = std::filesystem::current_path(ec);
+                char cur[512]{};
+                if (erim::snapshot::fs_current_dir(cur, sizeof(cur))) {
+                    out.server.root_dir = std::filesystem::path(cur);
+                }
             }
-            std::error_code ec;
-            if (!std::filesystem::is_directory(out.server.root_dir, ec)) {
+            erim::snapshot::FsStat root_st{};
+            if (!erim::snapshot::fs_stat(
+                    out.server.root_dir.string().c_str(), &root_st
+                )
+                || !root_st.is_dir) {
                 err = "Pasta partilhada inexistente: " + out.server.root_dir.string();
                 return false;
             }

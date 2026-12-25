@@ -1,4 +1,5 @@
 #include "ftp_server.hpp"
+#include "snapshot.hxx"
 
 #include "activity_log.hpp"
 #include "erim_crypto/crypto.hpp"
@@ -515,18 +516,22 @@ namespace erim::server
                 else if (cmd == "RETR") {
                     std::string target = vfs.normalize_virtual(s.cwd, arg);
                     auto        hp     = vfs.resolve_host(target);
-                    std::error_code ec;
-                    if (!hp || !std::filesystem::is_regular_file(*hp, ec)) {
+                    erim::snapshot::FsStat st{};
+                    const std::string hp_s = hp ? hp->string() : std::string{};
+                    if (!hp || !erim::snapshot::fs_stat(hp_s.c_str(), &st)
+                        || !st.is_regular) {
                         ctrl.send_str("550 File not found.\r\n");
                         continue;
                     }
-                    std::ifstream fin(*hp, std::ios::in | std::ios::binary);
+                    void* fin = erim::snapshot::fs_open(
+                        hp_s.c_str(), erim::snapshot::kFsOpenRead
+                    );
                     if (!fin) {
                         ctrl.send_str("550 Cannot open file.\r\n");
                         continue;
                     }
                     if (s.rest_offset > 0) {
-                        fin.seekg(static_cast<std::streamoff>(s.rest_offset));
+                        erim::snapshot::fs_seek(fin, (int64_t)s.rest_offset, SEEK_SET);
                         s.rest_offset = 0;
                     }
 
@@ -534,22 +539,23 @@ namespace erim::server
                     std::string err;
                     auto        data_ch = s.open_data_channel(err);
                     if (!data_ch) {
+                        erim::snapshot::fs_close(fin);
                         ctrl.send_str("425 " + err + ".\r\n");
                         continue;
                     }
 
                     std::vector<char> buf(65536);
                     bool              ok = true;
-                    while (fin) {
-                        fin.read(buf.data(), static_cast<std::streamsize>(buf.size()));
-                        std::streamsize got = fin.gcount();
-                        if (got > 0) {
-                            if (!data_ch->send_all(buf.data(), static_cast<size_t>(got))) {
-                                ok = false;
-                                break;
-                            }
+                    for (;;) {
+                        const size_t got =
+                            erim::snapshot::fs_read(fin, buf.data(), buf.size());
+                        if (got == 0u) break;
+                        if (!data_ch->send_all(buf.data(), got)) {
+                            ok = false;
+                            break;
                         }
                     }
+                    erim::snapshot::fs_close(fin);
                     data_ch->close();
                     if (ok) {
                         erim::logs::append_event(proto, cfg.port, peer_ip, "DOWNLOAD " + target);
@@ -567,9 +573,11 @@ namespace erim::server
                         ctrl.send_str("550 Invalid path.\r\n");
                         continue;
                     }
-                    auto mode = std::ios::out | std::ios::binary
-                              | (cmd == "APPE" ? std::ios::app : std::ios::trunc);
-                    std::ofstream fout(*hp, mode);
+                    const std::string hp_s = hp->string();
+                    const uint32_t mode =
+                        (cmd == "APPE") ? erim::snapshot::kFsOpenAppend
+                                        : erim::snapshot::kFsOpenWriteTrunc;
+                    void* fout = erim::snapshot::fs_open(hp_s.c_str(), mode);
                     if (!fout) {
                         ctrl.send_str("550 Cannot open file for writing.\r\n");
                         continue;
@@ -579,6 +587,7 @@ namespace erim::server
                     std::string err;
                     auto        data_ch = s.open_data_channel(err);
                     if (!data_ch) {
+                        erim::snapshot::fs_close(fout);
                         ctrl.send_str("425 " + err + ".\r\n");
                         continue;
                     }
@@ -592,13 +601,14 @@ namespace erim::server
                             ok = false;
                             break;
                         }
-                        fout.write(buf.data(), static_cast<std::streamsize>(n));
-                        if (!fout) {
+                        if (erim::snapshot::fs_write(fout, buf.data(), (size_t)n)
+                            != (size_t)n) {
                             ok = false;
                             break;
                         }
                     }
-                    fout.close();
+                    erim::snapshot::fs_flush(fout);
+                    erim::snapshot::fs_close(fout);
                     data_ch->close();
                     if (ok) {
                         erim::logs::append_event(proto, cfg.port, peer_ip, "UPLOAD " + target);
@@ -610,10 +620,12 @@ namespace erim::server
                         ctrl.send_str("550 Permission denied (read-only mode).\r\n");
                         continue;
                     }
-                    auto            hp = vfs.resolve_host(vfs.normalize_virtual(s.cwd, arg));
-                    std::error_code ec;
-                    if (hp && std::filesystem::is_regular_file(*hp, ec)
-                        && std::filesystem::remove(*hp, ec)) {
+                    auto hp = vfs.resolve_host(vfs.normalize_virtual(s.cwd, arg));
+                    erim::snapshot::FsStat st{};
+                    const std::string hp_s = hp ? hp->string() : std::string{};
+                    if (hp && erim::snapshot::fs_stat(hp_s.c_str(), &st)
+                        && st.is_regular
+                        && erim::snapshot::fs_remove(hp_s.c_str())) {
                         erim::logs::append_event(proto, cfg.port, peer_ip, "DELETE " + arg);
                         ctrl.send_str("250 File deleted.\r\n");
                     }
@@ -626,10 +638,10 @@ namespace erim::server
                         ctrl.send_str("550 Permission denied (read-only mode).\r\n");
                         continue;
                     }
-                    std::string     vt = vfs.normalize_virtual(s.cwd, arg);
-                    auto            hp = vfs.resolve_host(vt);
-                    std::error_code ec;
-                    if (hp && std::filesystem::create_directory(*hp, ec)) {
+                    std::string vt   = vfs.normalize_virtual(s.cwd, arg);
+                    auto        hp   = vfs.resolve_host(vt);
+                    const std::string hp_s = hp ? hp->string() : std::string{};
+                    if (hp && erim::snapshot::fs_mkdir(hp_s.c_str(), false)) {
                         ctrl.send_str("257 \"" + vt + "\" created.\r\n");
                     }
                     else {
@@ -641,11 +653,14 @@ namespace erim::server
                         ctrl.send_str("550 Permission denied (read-only mode).\r\n");
                         continue;
                     }
-                    std::string     vt = vfs.normalize_virtual(s.cwd, arg);
-                    auto            hp = vfs.resolve_host(vt);
-                    std::error_code ec;
-                    if (vt != "/" && hp && std::filesystem::is_directory(*hp, ec)
-                        && std::filesystem::remove(*hp, ec)) {
+                    std::string vt = vfs.normalize_virtual(s.cwd, arg);
+                    auto        hp = vfs.resolve_host(vt);
+                    erim::snapshot::FsStat st{};
+                    const std::string hp_s = hp ? hp->string() : std::string{};
+                    if (vt != "/" && hp
+                        && erim::snapshot::fs_stat(hp_s.c_str(), &st)
+                        && st.is_dir
+                        && erim::snapshot::fs_remove(hp_s.c_str())) {
                         ctrl.send_str("250 Directory removed.\r\n");
                     }
                     else {
@@ -674,13 +689,12 @@ namespace erim::server
                     auto from_hp = vfs.resolve_host(s.rename_from_vpath);
                     auto to_hp   = vfs.resolve_host(vfs.normalize_virtual(s.cwd, arg));
                     s.rename_from_vpath.clear();
-                    std::error_code ec;
-                    if (from_hp && to_hp) {
-                        std::filesystem::rename(*from_hp, *to_hp, ec);
-                        if (!ec) {
-                            ctrl.send_str("250 Rename successful.\r\n");
-                            continue;
-                        }
+                    if (from_hp && to_hp
+                        && erim::snapshot::fs_rename(
+                            from_hp->string().c_str(), to_hp->string().c_str()
+                        )) {
+                        ctrl.send_str("250 Rename successful.\r\n");
+                        continue;
                     }
                     ctrl.send_str("550 Rename failed.\r\n");
                 }

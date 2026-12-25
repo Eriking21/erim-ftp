@@ -2,6 +2,7 @@
 #    define _CRT_SECURE_NO_WARNINGS
 #endif
 #include "process_mgr.hpp"
+#include "snapshot.hxx"
 
 #include <atomic>
 #include <cstdlib>
@@ -30,10 +31,14 @@ namespace erim::proc
         if (!app.empty()) {
             base = std::filesystem::path(app) / "erim-ftp";
         } else {
-            base = std::filesystem::temp_directory_path() / "erim-ftp";
+            char tmp[512]{};
+            if (erim::snapshot::fs_temp_dir(tmp, sizeof(tmp))) {
+                base = std::filesystem::path(tmp) / "erim-ftp";
+            } else {
+                base = std::filesystem::path(".") / "erim-ftp";
+            }
         }
-        std::error_code ec;
-        std::filesystem::create_directories(base, ec);
+        erim::snapshot::fs_mkdir(base.string().c_str(), true);
         return base;
     }
 

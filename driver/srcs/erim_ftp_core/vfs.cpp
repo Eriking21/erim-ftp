@@ -1,4 +1,5 @@
 #include "vfs.hpp"
+#include "snapshot.hxx"
 
 #include <algorithm>
 #include <chrono>
@@ -10,15 +11,6 @@ namespace erim::vfs
 {
     namespace
     {
-        int64_t file_time_to_epoch(std::filesystem::file_time_type ftime) noexcept {
-            using namespace std::chrono;
-            auto sctp = time_point_cast<system_clock::duration>(
-                ftime - std::filesystem::file_time_type::clock::now()
-                + system_clock::now()
-            );
-            return duration_cast<seconds>(sctp.time_since_epoch()).count();
-        }
-
         std::tm to_utc_tm(int64_t epoch) noexcept {
             std::time_t tt = static_cast<std::time_t>(epoch);
             std::tm     out{};
@@ -46,9 +38,14 @@ namespace erim::vfs
 
     ChrootVfs::ChrootVfs(std::filesystem::path root_dir, bool allow_write)
         : m_allow_write(allow_write) {
-        std::error_code ec;
-        auto canon = std::filesystem::weakly_canonical(root_dir, ec);
-        m_root     = ec ? root_dir : canon;
+        char buf[512]{};
+        const std::string s = path_to_utf8(root_dir);
+        if (erim::snapshot::fs_canonical(s.c_str(), buf, sizeof(buf))) {
+            m_root = utf8_to_path(buf);
+        }
+        else {
+            m_root = root_dir.lexically_normal();
+        }
     }
 
     std::string ChrootVfs::normalize_virtual(
@@ -110,9 +107,12 @@ namespace erim::vfs
             candidate /= utf8_to_path(std::string_view(norm).substr(1));
         }
 
-        std::error_code ec;
-        auto resolved = std::filesystem::weakly_canonical(candidate, ec);
-        if (ec) return std::nullopt;
+        char buf[512]{};
+        const std::string cand_s = path_to_utf8(candidate);
+        std::filesystem::path resolved =
+            erim::snapshot::fs_canonical(cand_s.c_str(), buf, sizeof(buf))
+                ? utf8_to_path(buf)
+                : candidate.lexically_normal();
 
         // Verify resolved path is inside or equal to m_root
         auto root_it = m_root.begin();
@@ -140,19 +140,17 @@ namespace erim::vfs
         auto hp = resolve_host(vpath);
         if (!hp) return std::nullopt;
 
-        std::error_code ec;
-        if (!std::filesystem::exists(*hp, ec) || ec) return std::nullopt;
+        const std::string hp_s = path_to_utf8(*hp);
+        erim::snapshot::FsStat st{};
+        if (!erim::snapshot::fs_stat(hp_s.c_str(), &st) || !st.exists)
+            return std::nullopt;
 
         VfsEntry e;
         e.name   = path_to_utf8(hp->filename());
         if (e.name.empty()) e.name = "/";
-        e.is_dir = std::filesystem::is_directory(*hp, ec);
-        if (!e.is_dir) {
-            e.size = std::filesystem::file_size(*hp, ec);
-            if (ec) e.size = 0;
-        }
-        auto ft = std::filesystem::last_write_time(*hp, ec);
-        e.mtime = ec ? 0 : file_time_to_epoch(ft);
+        e.is_dir = st.is_dir;
+        e.size   = st.is_dir ? 0u : st.size;
+        e.mtime  = st.mtime_epoch_ns / 1000000000LL;
         return e;
     }
 
@@ -161,23 +159,19 @@ namespace erim::vfs
         auto hp = resolve_host(vpath);
         if (!hp) return out;
 
-        std::error_code ec;
-        if (!std::filesystem::is_directory(*hp, ec) || ec) return out;
-
-        for (const auto& entry : std::filesystem::directory_iterator(*hp, ec)) {
-            if (ec) break;
-            std::error_code eec;
+        const std::string hp_s = path_to_utf8(*hp);
+        auto cb = [](void* ctx,
+                     const erim::snapshot::FsDirEntry& de) noexcept -> bool {
+            auto* vec = (std::vector<VfsEntry>*)ctx;
             VfsEntry ve;
-            ve.name   = path_to_utf8(entry.path().filename());
-            ve.is_dir = entry.is_directory(eec);
-            if (!ve.is_dir) {
-                ve.size = entry.file_size(eec);
-                if (eec) ve.size = 0;
-            }
-            auto ft = entry.last_write_time(eec);
-            ve.mtime = eec ? 0 : file_time_to_epoch(ft);
-            out.push_back(std::move(ve));
-        }
+            ve.name   = de.name;
+            ve.is_dir = de.is_dir;
+            ve.size   = de.size;
+            ve.mtime  = de.mtime_epoch_s;
+            vec->push_back(std::move(ve));
+            return true;
+        };
+        erim::snapshot::fs_list_dir(hp_s.c_str(), cb, &out);
 
         std::sort(out.begin(), out.end(), [](const VfsEntry& a, const VfsEntry& b) {
             if (a.is_dir != b.is_dir) return a.is_dir > b.is_dir;

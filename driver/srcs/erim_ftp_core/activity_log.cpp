@@ -1,13 +1,13 @@
 #include "activity_log.hpp"
 
 #include "process_mgr.hpp"
+#include "snapshot.hxx"
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
-#include <fstream>
 #include <new>
 
 namespace erim::logs
@@ -58,23 +58,25 @@ namespace erim::logs
                         rev          = list;
                         list         = nxt;
                     }
-                    const auto path = log_file_path();
+                    const std::string path_s = log_file_path().string();
                     while (rev) {
                         LogNode* nxt = rev->next;
                         if (rev->clear_op) {
-                            std::ofstream fout(path, std::ios::out | std::ios::trunc);
+                            erim::snapshot::fs_write_atomic(
+                                path_s.c_str(), "", 0u
+                            );
                         }
                         else {
-                            std::error_code ec;
-                            if (std::filesystem::exists(path, ec)
-                                && std::filesystem::file_size(path, ec) > 512u * 1024u) {
-                                std::filesystem::remove(path, ec);
+                            erim::snapshot::FsStat st{};
+                            if (erim::snapshot::fs_stat(path_s.c_str(), &st)
+                                && st.size > 512u * 1024u) {
+                                erim::snapshot::fs_remove(path_s.c_str());
                             }
-                            std::ofstream fout(path, std::ios::out | std::ios::app);
-                            if (fout) {
-                                fout << rev->line << "\n";
-                                fout.flush();
-                            }
+                            std::string out = rev->line;
+                            out.push_back('\n');
+                            erim::snapshot::fs_append_all(
+                                path_s.c_str(), out.data(), out.size()
+                            );
                         }
                         delete rev;
                         rev = nxt;
@@ -118,20 +120,28 @@ namespace erim::logs
 
     std::vector<std::string> read_recent_lines(size_t max_lines) {
         std::vector<std::string> all;
-        auto                     path = log_file_path();
-        std::ifstream            fin(path);
-        if (!fin) return all;
+        const std::string path_s = log_file_path().string();
+        uint8_t* raw             = nullptr;
+        size_t raw_len           = 0u;
+        if (!erim::snapshot::fs_read_all(path_s.c_str(), &raw, &raw_len))
+            return all;
 
-        std::string line;
-        while (std::getline(fin, line)) {
+        std::string_view sv((const char*)raw, raw_len);
+        size_t pos = 0u;
+        while (pos < sv.size()) {
+            size_t nl = sv.find('\n', pos);
+            if (nl == std::string_view::npos) nl = sv.size();
+            std::string line(sv.substr(pos, nl - pos));
             if (!line.empty() && line.back() == '\r') line.pop_back();
             all.push_back(std::move(line));
+            pos = nl + 1u;
         }
+        erim::snapshot::fs_free_buf(raw);
 
         if (all.size() > max_lines) {
             all.erase(
                 all.begin(),
-                all.begin() + static_cast<ptrdiff_t>(all.size() - max_lines)
+                all.begin() + (ptrdiff_t)(all.size() - max_lines)
             );
         }
         return all;
