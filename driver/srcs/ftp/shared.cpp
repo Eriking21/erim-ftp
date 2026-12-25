@@ -92,9 +92,9 @@ namespace erim::ftp_driver
 
         void publish_utf8_output(uint8_t* key, Snap* snap, std::string_view text) noexcept {
             if (!snap || !key) return;
-            erim::tickets::TrivialVarlen<const char> vec{};
+            erim::pool::TrivialVarlen<const char> vec{};
             if (!text.empty()) {
-                vec = erim::tickets::TrivialVarlen<const char>(text.data(), text.size());
+                vec = erim::pool::TrivialVarlen<const char>(text.data(), text.size());
                 if (!vec.ptr) return;
             }
             erim::snapshot::submit_write(key, snap, vec);
@@ -222,19 +222,19 @@ namespace erim::ftp_driver
                 set_status(State::Starting, {});
                 m_worker_done.store(0u, std::memory_order_release);
                 erim::snapshot::register_device_service();
-                erim::tickets::pool(erim::tickets::PoolNumber::COMMUNICATION_MANAGERS).add_threads(1u);
-                m_run_routine[0]           = erim::tickets::Ticket{};
+                erim::pool::pool(erim::pool::PoolNumber::COMMUNICATION_MANAGERS).add_threads(1u);
+                m_run_routine[0]           = erim::pool::Ticket{};
                 m_run_routine[0].value.ptr = (void*)this;
-                m_run_routine[1]           = erim::tickets::Ticket{
-                    .head  = erim::tickets::Ticket::Head::make(
-                        erim::tickets::ServiceId::DeviceCall, 0u,
-                        erim::tickets::PoolNumber::COMMUNICATION_MANAGERS
+                m_run_routine[1]           = erim::pool::Ticket{
+                    .head  = erim::pool::Ticket::Head::make(
+                        erim::pool::ServiceId::DeviceCall, 0u,
+                        erim::pool::PoolNumber::COMMUNICATION_MANAGERS
                     ),
                     .idx   = 1u,
                     .value = {.ptr = (void*)&FtpVirtualDevice::run_thunk}
                 };
-                m_run_routine[2] = erim::tickets::Ticket{};
-                m_run_routine.store(erim::tickets::PoolNumber::COMMUNICATION_MANAGERS);
+                m_run_routine[2] = erim::pool::Ticket{};
+                m_run_routine.store(erim::pool::PoolNumber::COMMUNICATION_MANAGERS);
             }
 
             void disconnect() {
@@ -286,16 +286,16 @@ namespace erim::ftp_driver
            private:
             enum class State : uint8_t { Stopped, Starting, Listening, Error };
 
-            static erim::tickets::jump<0> run_thunk(void* ctx) noexcept {
+            static erim::pool::jump<0> run_thunk(void* ctx) noexcept {
                 auto* self = (FtpVirtualDevice*)ctx;
                 self->run_server();
                 self->m_worker_done.store(1u, std::memory_order_release);
                 self->m_worker_done.notify_all();
-                return erim::tickets::jump<0>::Success;
+                return erim::pool::jump<0>::Success;
             }
 
             FtpDriverConfig                         m_cfg;
-            erim::tickets::Ticket::Routine<3, 1, 0> m_run_routine{};
+            erim::pool::Ticket::Routine<3, 1, 0> m_run_routine{};
             std::atomic<uint32_t>                   m_worker_done{1u};
             std::atomic<State> m_state{State::Stopped};
             State              m_published_state{State::Stopped};
