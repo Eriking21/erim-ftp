@@ -1,5 +1,5 @@
 #include "sftp_server.hpp"
-#include "snapshot.hxx"
+#include "ftp_ticket_io.hpp"
 
 #include "activity_log.hpp"
 #include "erim_crypto/crypto.hpp"
@@ -217,7 +217,7 @@ namespace erim::server
 
             uint8_t* raw   = nullptr;
             size_t raw_len = 0u;
-            if (erim::snapshot::fs_read_all(key_path.c_str(), &raw, &raw_len)
+            if (erim::ftp_io::file_read_all(key_path.c_str(), &raw, &raw_len)
                 && raw_len >= 32u) {
                 std::memcpy(kp.seed.data(), raw, 32u);
                 erim::snapshot::fs_free_buf(raw);
@@ -229,7 +229,7 @@ namespace erim::server
             erim::crypto::random_bytes(kp.seed.data(), 32);
             kp.pub = erim::crypto::ed25519_public_key(kp.seed);
 
-            erim::snapshot::fs_write_atomic(
+            (void)erim::ftp_io::file_write_atomic(
                 key_path.c_str(), kp.seed.data(), 32u
             );
             return kp;
@@ -282,7 +282,7 @@ namespace erim::server
                 uint8_t* raw         = nullptr;
                 size_t raw_len       = 0u;
                 const std::string ps = p.string();
-                if (!erim::snapshot::fs_read_all(ps.c_str(), &raw, &raw_len))
+                if (!erim::ftp_io::file_read_all(ps.c_str(), &raw, &raw_len))
                     continue;
                 std::string_view sv((const char*)raw, raw_len);
                 size_t pos = 0u;
@@ -508,7 +508,7 @@ namespace erim::server
             size_t dir_index{0};
             struct FsCloser {
                 void operator()(void* h) const noexcept {
-                    erim::snapshot::fs_close(h);
+                    erim::ftp_io::file_close_async(h);
                 }
             };
             std::unique_ptr<void, FsCloser> file;
@@ -748,7 +748,7 @@ namespace erim::server
                     const std::string hp_s = hp->string();
                     erim::snapshot::FsStat st{};
                     const bool exists =
-                        erim::snapshot::fs_stat(hp_s.c_str(), &st) && st.exists;
+                        erim::ftp_io::file_stat(hp_s.c_str(), &st) && st.exists;
                     if ((pflags & SSH_FXF_EXCL) && (pflags & SSH_FXF_CREAT)
                         && exists) {
                         return make_status(
@@ -774,7 +774,7 @@ namespace erim::server
                         }
                     }
 
-                    void* fh = erim::snapshot::fs_open(hp_s.c_str(), mode);
+                    void* fh = erim::ftp_io::file_open(hp_s.c_str(), mode);
                     if (!fh) {
                         return make_status(
                             req_id, SSH_FX_FAILURE, "Cannot open file"
@@ -811,11 +811,11 @@ namespace erim::server
                         );
                     }
                     void* f = it->second.file.get();
-                    erim::snapshot::fs_seek(f, (int64_t)offset, SEEK_SET);
                     size_t to_read = std::min<size_t>(len, 32768u);
                     std::vector<char> buf(to_read);
-                    const size_t got =
-                        erim::snapshot::fs_read(f, buf.data(), to_read);
+                    const size_t got = erim::ftp_io::file_read(
+                        f, buf.data(), to_read, (int64_t)offset
+                    );
                     if (got == 0u) {
                         return make_status(req_id, SSH_FX_EOF, "EOF");
                     }
@@ -851,11 +851,11 @@ namespace erim::server
                         );
                     }
                     void* f = it->second.file.get();
-                    erim::snapshot::fs_seek(f, (int64_t)offset, SEEK_SET);
                     const bool ok =
-                        (erim::snapshot::fs_write(f, data.data(), data.size())
-                         == data.size())
-                        && erim::snapshot::fs_flush(f);
+                        (erim::ftp_io::file_write(
+                             f, data.data(), data.size(), (int64_t)offset
+                         )
+                         == data.size());
                     return make_status(
                         req_id, ok ? SSH_FX_OK : SSH_FX_FAILURE,
                         ok ? "OK" : "Write failed"
@@ -887,9 +887,9 @@ namespace erim::server
                         m_vfs.resolve_host(m_vfs.normalize_virtual("/", p));
                     erim::snapshot::FsStat st{};
                     const std::string hp_s = hp ? hp->string() : std::string{};
-                    if (hp && erim::snapshot::fs_stat(hp_s.c_str(), &st)
+                    if (hp && erim::ftp_io::file_stat(hp_s.c_str(), &st)
                         && st.is_regular
-                        && erim::snapshot::fs_remove(hp_s.c_str())) {
+                        && erim::ftp_io::file_remove(hp_s.c_str())) {
                         return make_status(req_id, SSH_FX_OK, "OK");
                     }
                     return make_status(req_id, SSH_FX_FAILURE, "Remove failed");
@@ -909,7 +909,7 @@ namespace erim::server
                     auto hp =
                         m_vfs.resolve_host(m_vfs.normalize_virtual("/", p));
                     const std::string hp_s = hp ? hp->string() : std::string{};
-                    if (hp && erim::snapshot::fs_mkdir(hp_s.c_str(), false)) {
+                    if (hp && erim::ftp_io::file_mkdir(hp_s.c_str(), false)) {
                         return make_status(req_id, SSH_FX_OK, "OK");
                     }
                     return make_status(req_id, SSH_FX_FAILURE, "Mkdir failed");
@@ -931,9 +931,9 @@ namespace erim::server
                     erim::snapshot::FsStat st{};
                     const std::string hp_s = hp ? hp->string() : std::string{};
                     if (vt != "/" && hp
-                        && erim::snapshot::fs_stat(hp_s.c_str(), &st)
+                        && erim::ftp_io::file_stat(hp_s.c_str(), &st)
                         && st.is_dir
-                        && erim::snapshot::fs_remove(hp_s.c_str())) {
+                        && erim::ftp_io::file_remove(hp_s.c_str())) {
                         return make_status(req_id, SSH_FX_OK, "OK");
                     }
                     return make_status(req_id, SSH_FX_FAILURE, "Rmdir failed");
@@ -956,7 +956,7 @@ namespace erim::server
                     auto hp2 =
                         m_vfs.resolve_host(m_vfs.normalize_virtual("/", newp));
                     if (hp1 && hp2
-                        && erim::snapshot::fs_rename(
+                        && erim::ftp_io::file_rename(
                             hp1->string().c_str(), hp2->string().c_str()
                         )) {
                         return make_status(req_id, SSH_FX_OK, "OK");
@@ -1504,7 +1504,7 @@ namespace erim::server
             }
         };
 
-        erim::snapshot::register_device_service();
+        const erim::pool::PoolId ftp_pool = erim::ftp_io::ensure_ftp_pool(1u);
         while (!erim::proc::is_stop_requested()) {
             std::string peer_ip;
             erim::net::SocketHandle cfd =
@@ -1517,22 +1517,18 @@ namespace erim::server
                 erim::net::close_socket(cfd);
                 continue;
             }
-            erim::pool::pool(erim::pool::PoolNumber::COMMUNICATION_MANAGERS)
-                .add_threads(1u);
+            erim::pool::pool(ftp_pool).add_threads(1u);
             job->run_routine[0]           = erim::pool::Ticket{};
             job->run_routine[0].value.ptr = (void*)job;
             job->run_routine[1]           = erim::pool::Ticket{
                           .head = erim::pool::Ticket::Head::make(
-                    erim::pool::ServiceId::DeviceCall, 0u,
-                    erim::pool::PoolNumber::COMMUNICATION_MANAGERS
+                    erim::pool::ServiceId::DeviceCall, 0u, ftp_pool
                 ),
                           .idx   = 1u,
                           .value = {.ptr = (void*)&SftpClientJob::run_thunk}
             };
             job->run_routine[2] = erim::pool::Ticket{};
-            job->run_routine.store(
-                erim::pool::PoolNumber::COMMUNICATION_MANAGERS
-            );
+            job->run_routine.store(ftp_pool);
         }
 
         erim::net::close_socket(listen_fd);

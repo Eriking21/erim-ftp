@@ -1,5 +1,5 @@
+#include "ftp_ticket_io.hpp"
 #include "process_mgr.hpp"
-#include "snapshot.hxx"
 
 #include <atomic>
 #include <cstdlib>
@@ -22,18 +22,25 @@ namespace erim::proc
 
     std::filesystem::path get_state_directory() {
         std::filesystem::path base;
-        std::string app = get_env_var("LOCALAPPDATA");
-        if (!app.empty()) {
-            base = std::filesystem::path(app) / "erim-ftp";
+        const std::string_view tmp_sv = erim::snapshot::resources_tmp_dir_sv();
+        if (!tmp_sv.empty()) {
+            base = std::filesystem::path(std::string(tmp_sv)) / "erim-ftp";
         }
         else {
-            char tmp[512]{};
-            if (erim::snapshot::fs_temp_dir(tmp, sizeof(tmp)))
-                base = std::filesystem::path(tmp) / "erim-ftp";
-            else
-                base = std::filesystem::path(".") / "erim-ftp";
+            std::string app = get_env_var("LOCALAPPDATA");
+            if (!app.empty()) {
+                base = std::filesystem::path(app) / "erim-ftp";
+            }
+            else {
+                std::string tmp = get_env_var("TEMP");
+                if (tmp.empty()) tmp = get_env_var("TMPDIR");
+                if (!tmp.empty())
+                    base = std::filesystem::path(tmp) / "erim-ftp";
+                else
+                    base = std::filesystem::path(".") / "erim-ftp";
+            }
         }
-        erim::snapshot::fs_mkdir(base.string().c_str(), true);
+        (void)erim::ftp_io::file_mkdir(base.string().c_str(), true);
         return base;
     }
 

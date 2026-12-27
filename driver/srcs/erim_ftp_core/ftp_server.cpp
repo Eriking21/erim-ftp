@@ -1,5 +1,5 @@
 #include "ftp_server.hpp"
-#include "snapshot.hxx"
+#include "ftp_ticket_io.hpp"
 
 #include "activity_log.hpp"
 #include "erim_crypto/crypto.hpp"
@@ -564,24 +564,20 @@ namespace erim::server
                     auto hp            = vfs.resolve_host(target);
                     erim::snapshot::FsStat st{};
                     const std::string hp_s = hp ? hp->string() : std::string{};
-                    if (!hp || !erim::snapshot::fs_stat(hp_s.c_str(), &st)
+                    if (!hp || !erim::ftp_io::file_stat(hp_s.c_str(), &st)
                         || !st.is_regular) {
                         ctrl.send_str("550 File not found.\r\n");
                         continue;
                     }
-                    void* fin = erim::snapshot::fs_open(
+                    void* fin = erim::ftp_io::file_open(
                         hp_s.c_str(), erim::snapshot::kFsOpenRead
                     );
                     if (!fin) {
                         ctrl.send_str("550 Cannot open file.\r\n");
                         continue;
                     }
-                    if (s.rest_offset > 0) {
-                        erim::snapshot::fs_seek(
-                            fin, (int64_t)s.rest_offset, SEEK_SET
-                        );
-                        s.rest_offset = 0;
-                    }
+                    int64_t read_off = (s.rest_offset > 0) ? (int64_t)s.rest_offset : 0;
+                    s.rest_offset = 0;
 
                     ctrl.send_str(
                         "150 Opening binary mode data connection.\r\n"
@@ -589,7 +585,7 @@ namespace erim::server
                     std::string err;
                     auto data_ch = s.open_data_channel(err);
                     if (!data_ch) {
-                        erim::snapshot::fs_close(fin);
+                        erim::ftp_io::file_close_async(fin);
                         ctrl.send_str("425 " + err + ".\r\n");
                         continue;
                     }
@@ -597,16 +593,17 @@ namespace erim::server
                     std::vector<char> buf(65536);
                     bool ok = true;
                     for (;;) {
-                        const size_t got = erim::snapshot::fs_read(
-                            fin, buf.data(), buf.size()
+                        const size_t got = erim::ftp_io::file_read(
+                            fin, buf.data(), buf.size(), read_off
                         );
                         if (got == 0u) break;
+                        read_off += (int64_t)got;
                         if (!data_ch->send_all(buf.data(), got)) {
                             ok = false;
                             break;
                         }
                     }
-                    erim::snapshot::fs_close(fin);
+                    erim::ftp_io::file_close_async(fin);
                     data_ch->close();
                     if (ok) {
                         erim::logs::append_event(
@@ -635,7 +632,7 @@ namespace erim::server
                     const uint32_t mode =
                         (cmd == "APPE") ? erim::snapshot::kFsOpenAppend
                                         : erim::snapshot::kFsOpenWriteTrunc;
-                    void* fout = erim::snapshot::fs_open(hp_s.c_str(), mode);
+                    void* fout = erim::ftp_io::file_open(hp_s.c_str(), mode);
                     if (!fout) {
                         ctrl.send_str("550 Cannot open file for writing.\r\n");
                         continue;
@@ -645,13 +642,14 @@ namespace erim::server
                     std::string err;
                     auto data_ch = s.open_data_channel(err);
                     if (!data_ch) {
-                        erim::snapshot::fs_close(fout);
+                        erim::ftp_io::file_close_async(fout);
                         ctrl.send_str("425 " + err + ".\r\n");
                         continue;
                     }
 
                     std::vector<char> buf(65536);
                     bool ok = true;
+                    int64_t write_off = (cmd == "APPE") ? -1 : 0;
                     while (true) {
                         int64_t n = data_ch->recv_some(buf.data(), buf.size());
                         if (n == 0) break;
@@ -659,16 +657,16 @@ namespace erim::server
                             ok = false;
                             break;
                         }
-                        if (erim::snapshot::fs_write(
-                                fout, buf.data(), (size_t)n
+                        if (erim::ftp_io::file_write(
+                                fout, buf.data(), (size_t)n, write_off
                             )
                             != (size_t)n) {
                             ok = false;
                             break;
                         }
+                        if (write_off >= 0) write_off += n;
                     }
-                    erim::snapshot::fs_flush(fout);
-                    erim::snapshot::fs_close(fout);
+                    erim::ftp_io::file_close_async(fout);
                     data_ch->close();
                     if (ok) {
                         erim::logs::append_event(
@@ -691,9 +689,9 @@ namespace erim::server
                         vfs.resolve_host(vfs.normalize_virtual(s.cwd, arg));
                     erim::snapshot::FsStat st{};
                     const std::string hp_s = hp ? hp->string() : std::string{};
-                    if (hp && erim::snapshot::fs_stat(hp_s.c_str(), &st)
+                    if (hp && erim::ftp_io::file_stat(hp_s.c_str(), &st)
                         && st.is_regular
-                        && erim::snapshot::fs_remove(hp_s.c_str())) {
+                        && erim::ftp_io::file_remove(hp_s.c_str())) {
                         erim::logs::append_event(
                             proto, cfg.port, peer_ip, "DELETE " + arg
                         );
@@ -713,7 +711,7 @@ namespace erim::server
                     std::string vt         = vfs.normalize_virtual(s.cwd, arg);
                     auto hp                = vfs.resolve_host(vt);
                     const std::string hp_s = hp ? hp->string() : std::string{};
-                    if (hp && erim::snapshot::fs_mkdir(hp_s.c_str(), false)) {
+                    if (hp && erim::ftp_io::file_mkdir(hp_s.c_str(), false)) {
                         ctrl.send_str("257 \"" + vt + "\" created.\r\n");
                     }
                     else {
@@ -732,9 +730,9 @@ namespace erim::server
                     erim::snapshot::FsStat st{};
                     const std::string hp_s = hp ? hp->string() : std::string{};
                     if (vt != "/" && hp
-                        && erim::snapshot::fs_stat(hp_s.c_str(), &st)
+                        && erim::ftp_io::file_stat(hp_s.c_str(), &st)
                         && st.is_dir
-                        && erim::snapshot::fs_remove(hp_s.c_str())) {
+                        && erim::ftp_io::file_remove(hp_s.c_str())) {
                         ctrl.send_str("250 Directory removed.\r\n");
                     }
                     else {
@@ -767,7 +765,7 @@ namespace erim::server
                         vfs.resolve_host(vfs.normalize_virtual(s.cwd, arg));
                     s.rename_from_vpath.clear();
                     if (from_hp && to_hp
-                        && erim::snapshot::fs_rename(
+                        && erim::ftp_io::file_rename(
                             from_hp->string().c_str(), to_hp->string().c_str()
                         )) {
                         ctrl.send_str("250 Rename successful.\r\n");
@@ -835,7 +833,7 @@ namespace erim::server
             }
         };
 
-        erim::snapshot::register_device_service();
+        const erim::pool::PoolId ftp_pool = erim::ftp_io::ensure_ftp_pool(1u);
         while (!erim::proc::is_stop_requested()) {
             std::string peer_ip;
             erim::net::SocketHandle cfd =
@@ -849,22 +847,18 @@ namespace erim::server
                 erim::net::close_socket(cfd);
                 continue;
             }
-            erim::pool::pool(erim::pool::PoolNumber::COMMUNICATION_MANAGERS)
-                .add_threads(1u);
+            erim::pool::pool(ftp_pool).add_threads(1u);
             job->run_routine[0]           = erim::pool::Ticket{};
             job->run_routine[0].value.ptr = (void*)job;
             job->run_routine[1]           = erim::pool::Ticket{
                           .head = erim::pool::Ticket::Head::make(
-                    erim::pool::ServiceId::DeviceCall, 0u,
-                    erim::pool::PoolNumber::COMMUNICATION_MANAGERS
+                    erim::pool::ServiceId::DeviceCall, 0u, ftp_pool
                 ),
                           .idx   = 1u,
                           .value = {.ptr = (void*)&FtpClientJob::run_thunk}
             };
             job->run_routine[2] = erim::pool::Ticket{};
-            job->run_routine.store(
-                erim::pool::PoolNumber::COMMUNICATION_MANAGERS
-            );
+            job->run_routine.store(ftp_pool);
         }
 
         erim::net::close_socket(listen_fd);

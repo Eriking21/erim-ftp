@@ -6,8 +6,8 @@
 #include <filesystem>
 #include <new>
 
+#include "ftp_ticket_io.hpp"
 #include "process_mgr.hpp"
-#include "snapshot.hxx"
 
 namespace erim::logs
 {
@@ -63,19 +63,19 @@ namespace erim::logs
                     while (rev) {
                         LogNode* nxt = rev->next;
                         if (rev->clear_op) {
-                            erim::snapshot::fs_write_atomic(
+                            (void)erim::ftp_io::file_write_atomic(
                                 path_s.c_str(), "", 0u
                             );
                         }
                         else {
                             erim::snapshot::FsStat st{};
-                            if (erim::snapshot::fs_stat(path_s.c_str(), &st)
+                            if (erim::ftp_io::file_stat(path_s.c_str(), &st)
                                 && st.size > 512u * 1024u) {
-                                erim::snapshot::fs_remove(path_s.c_str());
+                                (void)erim::ftp_io::file_remove(path_s.c_str());
                             }
                             std::string out = rev->line;
                             out.push_back('\n');
-                            erim::snapshot::fs_append_all(
+                            (void)erim::ftp_io::file_append_all(
                                 path_s.c_str(), out.data(), out.size()
                             );
                         }
@@ -127,7 +127,7 @@ namespace erim::logs
         const std::string path_s = log_file_path().string();
         uint8_t* raw             = nullptr;
         size_t raw_len           = 0u;
-        if (!erim::snapshot::fs_read_all(path_s.c_str(), &raw, &raw_len))
+        if (!erim::ftp_io::file_read_all(path_s.c_str(), &raw, &raw_len))
             return all;
 
         std::string_view sv((const char*)raw, raw_len);

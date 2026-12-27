@@ -4,8 +4,8 @@
 #include <cstdio>
 #include <sstream>
 
+#include "ftp_ticket_io.hpp"
 #include "process_mgr.hpp"
-#include "snapshot.hxx"
 
 namespace erim::vfs
 {
@@ -63,14 +63,7 @@ namespace erim::vfs
     }  // namespace
 
     ChrootVfs::ChrootVfs(std::filesystem::path root_dir, bool allow_write)
-        : m_allow_write(allow_write) {
-        char buf[512]{};
-        const std::string s = path_to_utf8(root_dir);
-        if (erim::snapshot::fs_canonical(s.c_str(), buf, sizeof(buf)))
-            m_root = utf8_to_path(buf);
-        else
-            m_root = root_dir.lexically_normal();
-    }
+        : m_root(root_dir.lexically_normal()), m_allow_write(allow_write) {}
 
     std::string ChrootVfs::normalize_virtual(
         std::string_view cwd, std::string_view input
@@ -126,12 +119,7 @@ namespace erim::vfs
         if (norm.size() > 1u)
             candidate /= utf8_to_path(std::string_view(norm).substr(1u));
 
-        char buf[512]{};
-        const std::string cand_s = path_to_utf8(candidate);
-        std::filesystem::path resolved =
-            erim::snapshot::fs_canonical(cand_s.c_str(), buf, sizeof(buf))
-                ? utf8_to_path(buf)
-                : candidate.lexically_normal();
+        const std::filesystem::path resolved = candidate.lexically_normal();
 
         auto root_it = m_root.begin();
         auto res_it  = resolved.begin();
@@ -150,7 +138,7 @@ namespace erim::vfs
 
         const std::string hp_s = path_to_utf8(*hp);
         erim::snapshot::FsStat st{};
-        if (!erim::snapshot::fs_stat(hp_s.c_str(), &st) || !st.exists)
+        if (!erim::ftp_io::file_stat(hp_s.c_str(), &st) || !st.exists)
             return std::nullopt;
 
         VfsEntry e;
@@ -179,7 +167,7 @@ namespace erim::vfs
             vec->push_back(std::move(ve));
             return true;
         };
-        erim::snapshot::fs_list_dir(hp_s.c_str(), cb, &out);
+        (void)erim::ftp_io::file_list_dir(hp_s.c_str(), cb, &out);
 
         std::sort(
             out.begin(), out.end(), [](const VfsEntry& a, const VfsEntry& b) {

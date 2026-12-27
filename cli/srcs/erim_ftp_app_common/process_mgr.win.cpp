@@ -1,4 +1,5 @@
 #include "process_mgr.hpp"
+#include <windows.h>
 
 #include <atomic>
 #include <chrono>

@@ -1,5 +1,5 @@
-// Driver Plugin VirtualDevice: ftp.<2b16>.dll|so (erim-ftp, hotlib v2)
-// Zero ERIM dllimport, zero spin-loops, zero notify_all(), zero _cast<,
+// Driver Plugin VirtualDevice: ftp.<2b16>.dll|so (erim-ftp, pure-Ticket v2)
+// Zero ERIM dllimport, zero spin-loops, zero notify_all(), zero C++ casts,
 // zero .text function pointers embedded in Tickets!
 
 #include <algorithm>
@@ -17,6 +17,7 @@
 #include "device_plugin.hpp"
 #include "ftp_driver.hpp"
 #include "ftp_server.hpp"
+#include "ftp_ticket_io.hpp"
 #include "process_mgr.hpp"
 #include "sftp_server.hpp"
 
@@ -27,7 +28,8 @@ namespace erim::ftp_driver
         using erim::ftp::FtpLib;
         using erim::ftp::FtpStatusReq;
         using erim::pool::DeviceTask;
-        using erim::pool::PoolNumber;
+        using erim::pool::PoolId;
+        using erim::pool::PoolKind;
         using erim::pool::ServiceId;
         using erim::pool::SessionSlot;
         using erim::pool::step_jump;
@@ -43,6 +45,7 @@ namespace erim::ftp_driver
         std::atomic<bool> g_server_in_use{false};
         void* const* g_self_cbs{nullptr};
         uint8_t g_cb_run_server{0u};
+        uint8_t g_cb_run_job{0u};
 
         std::string trim_sv(std::string_view sv) {
             while (!sv.empty()
@@ -79,20 +82,6 @@ namespace erim::ftp_driver
             if (v == 0u || v > 65535u) return false;
             out = (uint16_t)v;
             return true;
-        }
-
-        void publish_utf8_output(
-            uint8_t* key, Snap* snap, std::string_view text
-        ) noexcept {
-            if (!snap) return;
-            erim::pool::TrivialVarlen<const char> vec{};
-            if (!text.empty()) {
-                vec = erim::pool::TrivialVarlen<const char>(
-                    text.data(), text.size()
-                );
-                if (!vec.ptr) return;
-            }
-            erim::snapshot::submit_write(key, snap, vec);
         }
 
         struct FtpDriverConfig {
@@ -199,12 +188,23 @@ namespace erim::ftp_driver
             out.server.use_ftps = (out.mode == FtpMode::Ftps);
 
             if (out.server.root_dir.empty()) {
-                char cur[512]{};
-                if (erim::snapshot::fs_current_dir(cur, sizeof(cur)))
-                    out.server.root_dir = std::filesystem::path(cur);
+                const std::string_view res_sv =
+                    erim::snapshot::resources_dir_sv();
+                if (!res_sv.empty()) {
+                    out.server.root_dir =
+                        std::filesystem::path(std::string(res_sv));
+                }
+                else {
+                    const std::string_view root_sv =
+                        erim::snapshot::store_root_sv();
+                    out.server.root_dir =
+                        !root_sv.empty()
+                            ? std::filesystem::path(std::string(root_sv))
+                            : std::filesystem::path(".");
+                }
             }
             erim::snapshot::FsStat root_st{};
-            if (!erim::snapshot::fs_stat(
+            if (!erim::ftp_io::file_stat(
                     out.server.root_dir.string().c_str(), &root_st
                 )
                 || !root_st.is_dir) {
@@ -258,14 +258,11 @@ namespace erim::ftp_driver
                 set_status(State::Starting, {});
                 m_worker_active.store(1u, std::memory_order_release);
 
-                erim::pool::pool(PoolNumber::COMMUNICATION_MANAGERS)
-                    .add_threads(1u);
+                const PoolId pid = erim::ftp_io::ensure_ftp_pool(1u);
+                erim::pool::pool(pid).add_threads(1u);
 
-                // Dispatch via 1-session bucket holding retain_version(cbs)
-                // -> 0 .text ptrs in Tickets, DLL stays pinned until server exits!
-                Ticket* base = erim::pool::routine_bucket_alloc(
-                    2u, PoolNumber::COMMUNICATION_MANAGERS, 3u, 1u, 4u, 4u
-                );
+                Ticket* base =
+                    erim::pool::routine_bucket_alloc(2u, pid, 3u, 1u, 4u, 4u);
                 if (!base) {
                     m_worker_active.store(0u, std::memory_order_release);
                     g_server_in_use.store(false, std::memory_order_release);
@@ -281,7 +278,7 @@ namespace erim::ftp_driver
                     .head = Ticket::Head::make(
                         ServiceId::DeviceCall,
                         DeviceTask::Call,
-                        PoolNumber::COMMUNICATION_MANAGERS,
+                        pid,
                         g_cb_run_server
                     ),
                     .idx   = (1u << 8u) | 1u,
@@ -293,25 +290,20 @@ namespace erim::ftp_driver
                     .value = Unified_t::zero()
                 };
                 const Ticket master{
-                    .head = Ticket::Head::make(
-                        ServiceId::Master,
-                        0u,
-                        PoolNumber::COMMUNICATION_MANAGERS
-                    ),
+                    .head    = Ticket::Head::make(ServiceId::Master, 0u, pid),
                     .idx     = 3u,
                     .routine = base
                 };
-                erim::pool::pool(PoolNumber::COMMUNICATION_MANAGERS)
-                    .store(master);
+                erim::pool::pool(pid).store(master);
             }
 
             void disconnect() noexcept {
                 if (m_worker_active.load(std::memory_order_acquire) != 0u)
                     erim::proc::request_local_stop();
                 if (connected && has_owner_key)
-                    erim::snapshot::submit_write(owner_key, connected, false);
+                    erim::ftp_io::submit_snap_bool(owner_key, connected, false);
                 if (has_owner_key) {
-                    publish_utf8_output(
+                    erim::ftp_io::submit_snap_utf8(
                         owner_key, find_self_snap("ftp.status"), "stopped"
                     );
                 }
@@ -329,7 +321,7 @@ namespace erim::ftp_driver
                 m_published_state = st;
 
                 if (connected && has_owner_key) {
-                    erim::snapshot::submit_write(
+                    erim::ftp_io::submit_snap_bool(
                         owner_key, connected, st == State::Listening
                     );
                 }
@@ -350,13 +342,12 @@ namespace erim::ftp_driver
                         break;
                 }
                 if (has_owner_key) {
-                    publish_utf8_output(
+                    erim::ftp_io::submit_snap_utf8(
                         owner_key, find_self_snap("ftp.status"), text
                     );
                 }
             }
 
-            // Exported hotlib v2 callbacks
             step_jump<void> op_start() noexcept {
                 connect();
                 return step_jump<void>::Success;
@@ -374,7 +365,7 @@ namespace erim::ftp_driver
                         (uint8_t)m_state.load(std::memory_order_acquire);
                 if (req.out_done) {
                     req.out_done->store(1u, std::memory_order_release);
-                    req.out_done->notify_one();
+                    erim::pool::platform::wake_one_u32(*req.out_done);
                 }
                 return step_jump<FtpStatusReq>::Success;
             }
@@ -438,6 +429,15 @@ namespace erim::ftp_driver
             }
         };
 
+        step_jump<void> op_run_job(VirtualDevice* raw) noexcept {
+            auto* box = (erim::ftp_io::FtpJobBox*)raw;
+            auto fn   = box->fn;
+            void* ctx = box->ctx;
+            delete box;
+            if (fn) fn(ctx);
+            return step_jump<void>::Success;
+        }
+
         VirtualDevice* create_ftp_device(
             const char* url, uint32_t url_len, uint32_t device_uid
         ) noexcept {
@@ -458,10 +458,17 @@ namespace erim::ftp_driver
             delete (FtpVirtualDevice*)dev;
         }
 
+        constexpr auto kDeclRunJob = erim::decl_of<"run_job", void>();
+
         bool bind_ftp_imports(const erim::hotlib::HostResolver* r) noexcept {
             if (!r) return true;
             FtpLib self{};
             if (r->resolve(self)) g_cb_run_server = self.run_server.idx;
+            if (r->resolve_decl) {
+                g_cb_run_job =
+                    r->resolve_decl(r->ctx, "ftp", kDeclRunJob.data);
+            }
+            erim::ftp_io::set_driver_dispatch(g_self_cbs, g_cb_run_job);
             return true;
         }
 
@@ -471,7 +478,8 @@ namespace erim::ftp_driver
             erim::make_export<"start", &FtpVirtualDevice::op_start>(),
             erim::make_export<"stop", &FtpVirtualDevice::op_stop>(),
             erim::make_export<"status", &FtpVirtualDevice::op_status>(),
-            erim::make_export<"run_server", &FtpVirtualDevice::op_run_server>()
+            erim::make_export<"run_server", &FtpVirtualDevice::op_run_server>(),
+            erim::make_export<"run_job", &op_run_job>()
         };
 
         constexpr erim::ErimLibDesc kDesc{
@@ -480,7 +488,7 @@ namespace erim::ftp_driver
             kProtocols,
             3u,
             kExports,
-            4u,
+            5u,
             &bind_ftp_imports,
             &create_ftp_device,
             &destroy_ftp_device
@@ -496,10 +504,17 @@ namespace erim::ftp_driver
             erim::decl_of<"start", void>(),
             erim::decl_of<"stop", void>(),
             erim::decl_of<"status", erim::ftp::FtpStatusReq>(),
-            erim::decl_of<"run_server", void>()>>();
+            erim::decl_of<"run_server", void>(),
+            erim::decl_of<"run_job", void>()>>();
 
 extern "C" const erim::ErimLibDesc*
 erim_lib_query(erim::hotlib::HotVersionBlock* self_blk) noexcept {
     erim::ftp_driver::g_self_cbs = self_blk ? self_blk->callbacks : nullptr;
+    (void)erim::pool::resolve_or_create_pool(
+        "ftp", erim::pool::PoolKind::Normal
+    );
+    erim::ftp_io::set_driver_dispatch(
+        erim::ftp_driver::g_self_cbs, erim::ftp_driver::g_cb_run_job
+    );
     return &erim::ftp_driver::kDesc;
 }
