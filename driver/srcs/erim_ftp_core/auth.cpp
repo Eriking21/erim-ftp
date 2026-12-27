@@ -12,23 +12,27 @@ namespace erim::auth
 
         std::string to_lower(std::string_view s) {
             std::string out(s);
-            std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
+            std::transform(
+                out.begin(), out.end(), out.begin(), [](unsigned char c) {
+                    return (char)(std::tolower(c));
+                }
+            );
             return out;
         }
 
         std::string_view trim_sv(std::string_view s) {
-            while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) {
+            while (!s.empty() && std::isspace((unsigned char)(s.front()))) {
                 s.remove_prefix(1);
             }
-            while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) {
+            while (!s.empty() && std::isspace((unsigned char)(s.back()))) {
                 s.remove_suffix(1);
             }
             return s;
         }
 
-        bool parse_perm(std::string_view p, bool& allow_write_out, std::string& err) {
+        bool parse_perm(
+            std::string_view p, bool& allow_write_out, std::string& err
+        ) {
             std::string lo = to_lower(p);
             if (lo.empty() || lo == "r" || lo == "ro") {
                 allow_write_out = false;
@@ -38,19 +42,23 @@ namespace erim::auth
                 allow_write_out = true;
                 return true;
             }
-            err = "Permissao invalida '" + std::string(p) + "'. Use 'r' ou 'rw'.";
+            err =
+                "Permissao invalida '" + std::string(p) + "'. Use 'r' ou 'rw'.";
             return false;
         }
 
-        bool has_exact_user(const std::vector<UserRule>& rules, std::string_view username) {
+        bool has_exact_user(
+            const std::vector<UserRule>& rules, std::string_view username
+        ) {
             for (const auto& r : rules) {
-                if (r.is_exact_user() && erim::crypto::constant_time_eq(r.username, username)) {
+                if (r.is_exact_user()
+                    && erim::crypto::constant_time_eq(r.username, username)) {
                     return true;
                 }
             }
             return false;
         }
-    } // namespace
+    }  // namespace
 
     void UserRule::set_password(std::string_view plaintext) {
         if (plaintext.empty()) {
@@ -60,13 +68,17 @@ namespace erim::auth
             return;
         }
         erim::crypto::random_bytes(salt.data(), salt.size());
-        pass_hash    = erim::crypto::pbkdf2_hmac_sha256(plaintext, salt, kPasswordIterations);
+        pass_hash = erim::crypto::pbkdf2_hmac_sha256(
+            plaintext, salt, kPasswordIterations
+        );
         has_password = true;
     }
 
     bool UserRule::verify_password(std::string_view candidate) const noexcept {
         if (!has_password) return true;
-        auto h = erim::crypto::pbkdf2_hmac_sha256(candidate, salt, kPasswordIterations);
+        auto h = erim::crypto::pbkdf2_hmac_sha256(
+            candidate, salt, kPasswordIterations
+        );
         bool m = erim::crypto::constant_time_eq(h, pass_hash);
         erim::crypto::secure_wipe(h.data(), h.size());
         return m;
@@ -80,24 +92,26 @@ namespace erim::auth
         out.clear();
         spec = trim_sv(spec);
         if (spec.empty()) {
-            out.push_back(UserRule::make_anonymous(false)); // default ::r
+            out.push_back(UserRule::make_anonymous(false));  // default ::r
             return true;
         }
 
         size_t start = 0;
         while (start <= spec.size()) {
-            size_t           comma = spec.find(',', start);
+            size_t comma           = spec.find(',', start);
             std::string_view token = (comma == std::string_view::npos)
                                          ? spec.substr(start)
                                          : spec.substr(start, comma - start);
-            token = trim_sv(token);
+            token                  = trim_sv(token);
             if (token.empty()) {
-                error_out = "Entrada de usuario vazia na lista (verifique virgulas extras).";
+                error_out =
+                    "Entrada de usuario vazia na lista (verifique virgulas "
+                    "extras).";
                 return false;
             }
 
             std::vector<std::string_view> parts;
-            size_t                        p0 = 0;
+            size_t p0 = 0;
             while (true) {
                 size_t c = token.find(':', p0);
                 if (c == std::string_view::npos) {
@@ -110,11 +124,11 @@ namespace erim::auth
 
             if (parts.size() > 3) {
                 error_out = "Formato invalido em '" + std::string(token)
-                          + "'. Use <user>[:<password>][:<r|rw>].";
+                            + "'. Use <user>[:<password>][:<r|rw>].";
                 return false;
             }
 
-            UserRule         rule;
+            UserRule rule;
             std::string_view raw_pass;
             rule.username = std::string(parts[0]);
             if (parts.size() >= 2) {
@@ -128,9 +142,10 @@ namespace erim::auth
 
             // Password without username is invalid (must use *:password[:perm])
             if (rule.username.empty() && !raw_pass.empty()) {
-                error_out = "Senha sem usuario nao e permitida em '" + std::string(token)
-                          + "'. Use '*:<senha>"
-                          + (rule.allow_write ? ":rw" : ":r") + "' para qualquer usuario.";
+                error_out = "Senha sem usuario nao e permitida em '"
+                            + std::string(token) + "'. Use '*:<senha>"
+                            + (rule.allow_write ? ":rw" : ":r")
+                            + "' para qualquer usuario.";
                 return false;
             }
 
@@ -159,9 +174,7 @@ namespace erim::auth
         json arr = json::array();
         for (const auto& r : rules) {
             json obj = {
-                {"u", r.username},
-                {"w", r.allow_write},
-                {"hp", r.has_password}
+                {"u", r.username}, {"w", r.allow_write}, {"hp", r.has_password}
             };
             if (r.has_password) {
                 obj["s"] = erim::crypto::to_hex(r.salt);
@@ -172,7 +185,9 @@ namespace erim::auth
         return arr.dump();
     }
 
-    bool deserialize_rules_json(std::string_view json_str, std::vector<UserRule>& out) {
+    bool deserialize_rules_json(
+        std::string_view json_str, std::vector<UserRule>& out
+    ) {
         out.clear();
         try {
             auto j = json::parse(json_str);
@@ -183,11 +198,16 @@ namespace erim::auth
                 r.username    = item.value("u", std::string{});
                 r.allow_write = item.value("w", false);
 
-                if (item.value("hp", false) && item.contains("s") && item.contains("h")) {
+                if (item.value("hp", false) && item.contains("s")
+                    && item.contains("h")) {
                     std::string s_hex = item.value("s", std::string{});
                     std::string h_hex = item.value("h", std::string{});
-                    if (!erim::crypto::from_hex(s_hex, r.salt.data(), r.salt.size())
-                        || !erim::crypto::from_hex(h_hex, r.pass_hash.data(), r.pass_hash.size())) {
+                    if (!erim::crypto::from_hex(
+                            s_hex, r.salt.data(), r.salt.size()
+                        )
+                        || !erim::crypto::from_hex(
+                            h_hex, r.pass_hash.data(), r.pass_hash.size()
+                        )) {
                         return false;
                     }
                     r.has_password = true;
@@ -202,8 +222,7 @@ namespace erim::auth
                 out.push_back(std::move(r));
             }
             return !out.empty();
-        }
-        catch (...) {
+        } catch (...) {
             return false;
         }
     }
@@ -231,8 +250,7 @@ namespace erim::auth
     }
 
     AuthResult authenticate_none(
-        const std::vector<UserRule>& rules,
-        std::string_view username
+        const std::vector<UserRule>& rules, std::string_view username
     ) {
         // 1. Exact user match takes strict priority
         if (has_exact_user(rules, username)) {

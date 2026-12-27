@@ -1,23 +1,21 @@
 #include "activity_log.hpp"
 
-#include "process_mgr.hpp"
-#include "snapshot.hxx"
-
 #include <atomic>
 #include <chrono>
 #include <cstdio>
-#include <ctime>
 #include <filesystem>
 #include <new>
+
+#include "process_mgr.hpp"
+#include "snapshot.hxx"
 
 namespace erim::logs
 {
     namespace
     {
-        // Fila MPSC lock-free (0 mutex): o produtor que ganhar o CAS de flush escreve o lote FIFO!
         struct LogNode {
-            LogNode*    next{nullptr};
-            bool        clear_op{false};
+            LogNode* next{nullptr};
+            bool clear_op{false};
             std::string line;
         };
 
@@ -29,28 +27,31 @@ namespace erim::logs
         }
 
         std::string current_hms() {
-            auto        now = std::chrono::system_clock::now();
-            std::time_t tt  = std::chrono::system_clock::to_time_t(now);
-            std::tm     tm{};
-#if defined(_WIN32)
-            localtime_s(&tm, &tt);
-#else
-            localtime_r(&tt, &tm);
-#endif
+            const auto now      = std::chrono::system_clock::now();
+            using P             = std::chrono::system_clock::period;
+            const int64_t ticks = (int64_t)now.time_since_epoch().count();
+            const int64_t secs  = (ticks * P::num) / P::den;
+            int64_t sod         = secs % 86400LL;
+            if (sod < 0) sod += 86400LL;
+            const int hh = (int)(sod / 3600LL);
+            const int mm = (int)((sod % 3600LL) / 60LL);
+            const int ss = (int)(sod % 60LL);
             char buf[16];
-            std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
+            std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d", hh, mm, ss);
             return buf;
         }
 
         void drain_if_owner() noexcept {
             for (;;) {
                 uint32_t expected = 0u;
-                if (!g_draining.compare_exchange_strong(expected, 1u, std::memory_order_acq_rel)) {
-                    return; // outro produtor já está a drenar tudo
+                if (!g_draining.compare_exchange_strong(
+                        expected, 1u, std::memory_order_acq_rel
+                    )) {
+                    return;
                 }
-                LogNode* list = g_head.exchange(nullptr, std::memory_order_acq_rel);
+                LogNode* list =
+                    g_head.exchange(nullptr, std::memory_order_acq_rel);
                 if (list) {
-                    // Inverte LIFO -> FIFO
                     LogNode* rev = nullptr;
                     while (list) {
                         LogNode* nxt = list->next;
@@ -92,10 +93,12 @@ namespace erim::logs
             LogNode* old = g_head.load(std::memory_order_relaxed);
             do {
                 node->next = old;
-            } while (!g_head.compare_exchange_weak(old, node, std::memory_order_release, std::memory_order_relaxed));
+            } while (!g_head.compare_exchange_weak(
+                old, node, std::memory_order_release, std::memory_order_relaxed
+            ));
             drain_if_owner();
         }
-    } // namespace
+    }  // namespace
 
     void append_event(
         std::string_view proto,
@@ -115,7 +118,8 @@ namespace erim::logs
         line += peer_ip.empty() ? "?" : peer_ip;
         line += "  ";
         line += message;
-        push_log_node(new (std::nothrow) LogNode{ nullptr, false, std::move(line) });
+        push_log_node(new (std::nothrow)
+                          LogNode{nullptr, false, std::move(line)});
     }
 
     std::vector<std::string> read_recent_lines(size_t max_lines) {
@@ -140,14 +144,13 @@ namespace erim::logs
 
         if (all.size() > max_lines) {
             all.erase(
-                all.begin(),
-                all.begin() + (ptrdiff_t)(all.size() - max_lines)
+                all.begin(), all.begin() + (ptrdiff_t)(all.size() - max_lines)
             );
         }
         return all;
     }
 
     void clear_logs() {
-        push_log_node(new (std::nothrow) LogNode{ nullptr, true, {} });
+        push_log_node(new (std::nothrow) LogNode{nullptr, true, {}});
     }
-}
+}  // namespace erim::logs

@@ -4,7 +4,7 @@
 #include <cstdint>
 
 #if defined(_WIN32)
-#include "csprng.win.hpp"
+#    include "csprng.win.hpp"
 #else
-#include "csprng.unix.hpp"
+#    include "csprng.unix.hpp"
 #endif

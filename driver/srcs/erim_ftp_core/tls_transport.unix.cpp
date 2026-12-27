@@ -16,7 +16,7 @@ namespace erim::tls
 
     TlsServerContext::~TlsServerContext() {
 #if defined(ERIM_HAS_OPENSSL)
-        if (m_ctx && m_ctx->ssl_ctx) {
+        if (m_ctx->ssl_ctx) {
             SSL_CTX_free(m_ctx->ssl_ctx);
             m_ctx->ssl_ctx = nullptr;
         }
@@ -45,7 +45,8 @@ namespace erim::tls
         X509_set_pubkey(x509, pkey);
         X509_NAME* name = X509_get_subject_name(x509);
         X509_NAME_add_entry_by_txt(
-            name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("erim-ftp"), -1, -1, 0
+            name, "CN", MBSTRING_ASC, (const unsigned char*)("erim-ftp"), -1,
+            -1, 0
         );
         X509_set_issuer_name(x509, name);
         X509_sign(x509, pkey, EVP_sha256());
@@ -68,7 +69,7 @@ namespace erim::tls
 
     bool TlsServerContext::is_ready() const noexcept {
 #if defined(ERIM_HAS_OPENSSL)
-        return m_ctx && m_ctx->ssl_ctx != nullptr;
+        return m_ctx->ssl_ctx != nullptr;
 #else
         return false;
 #endif
@@ -78,11 +79,13 @@ namespace erim::tls
         return m_ctx.get();
     }
 
-    TlsConnection::TlsConnection(TlsServerContext& ctx, erim::net::SocketHandle sock)
+    TlsConnection::TlsConnection(
+        TlsServerContext& ctx, erim::net::SocketHandle sock
+    )
         : m_conn(std::make_unique<TlsNativeConn>()) {
         m_conn->sock = sock;
 #if defined(ERIM_HAS_OPENSSL)
-        if (ctx.native_handle() && ctx.native_handle()->ssl_ctx) {
+        if (ctx.native_handle()->ssl_ctx) {
             m_conn->ssl = SSL_new(ctx.native_handle()->ssl_ctx);
             SSL_set_fd(m_conn->ssl, sock);
         }
@@ -93,7 +96,7 @@ namespace erim::tls
 
     TlsConnection::~TlsConnection() {
 #if defined(ERIM_HAS_OPENSSL)
-        if (m_conn && m_conn->ssl) {
+        if (m_conn->ssl) {
             SSL_free(m_conn->ssl);
             m_conn->ssl = nullptr;
         }
@@ -102,7 +105,7 @@ namespace erim::tls
 
     bool TlsConnection::handshake(std::string& error_out) {
 #if defined(ERIM_HAS_OPENSSL)
-        if (!m_conn || !m_conn->ssl) {
+        if (!m_conn->ssl) {
             error_out = "SSL object not initialized";
             return false;
         }
@@ -119,12 +122,12 @@ namespace erim::tls
 
     bool TlsConnection::send_all(const void* data, size_t len) {
 #if defined(ERIM_HAS_OPENSSL)
-        const auto* ptr = static_cast<const uint8_t*>(data);
-        size_t      off = 0;
+        const auto* ptr = (const uint8_t*)(data);
+        size_t off      = 0;
         while (off < len) {
-            int n = SSL_write(m_conn->ssl, ptr + off, static_cast<int>(len - off));
+            int n = SSL_write(m_conn->ssl, ptr + off, (int)(len - off));
             if (n <= 0) return false;
-            off += static_cast<size_t>(n);
+            off += (size_t)(n);
         }
         return true;
 #else
@@ -136,8 +139,8 @@ namespace erim::tls
 
     int64_t TlsConnection::recv_some(void* buf, size_t len) {
 #if defined(ERIM_HAS_OPENSSL)
-        int n = SSL_read(m_conn->ssl, buf, static_cast<int>(len));
-        return static_cast<int64_t>(n);
+        int n = SSL_read(m_conn->ssl, buf, (int)(len));
+        return (int64_t)(n);
 #else
         (void)buf;
         (void)len;
@@ -147,7 +150,7 @@ namespace erim::tls
 
     void TlsConnection::shutdown() {
 #if defined(ERIM_HAS_OPENSSL)
-        if (m_conn && m_conn->ssl) {
+        if (m_conn->ssl) {
             SSL_shutdown(m_conn->ssl);
         }
 #endif

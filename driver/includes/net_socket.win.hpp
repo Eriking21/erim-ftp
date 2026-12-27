@@ -5,6 +5,6 @@
 
 namespace erim::net
 {
-    using SocketHandle                   = SOCKET;
+    using SocketHandle                           = SOCKET;
     inline constexpr SocketHandle kInvalidSocket = INVALID_SOCKET;
 }

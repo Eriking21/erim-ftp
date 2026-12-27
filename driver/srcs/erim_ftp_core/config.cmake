@@ -1,13 +1,17 @@
 add_library(erim::ftp_core ALIAS ${erim_target_name})
 target_include_directories(${erim_target_name} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/includes")
-if(TARGET erim::snapshot)
-    target_link_libraries(${erim_target_name} PUBLIC erim::snapshot erim::tickets erim::primitives)
+if(TARGET erim::snapshots_headers)
+    target_link_libraries(${erim_target_name} PUBLIC
+        erim::snapshots_headers
+        erim::pools_headers
+        erim::primitives
+    )
 endif()
 target_compile_features(${erim_target_name} PUBLIC cxx_std_23)
 
 if(WIN32)
     target_compile_definitions(${erim_target_name} PUBLIC
-        WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 SECURITY_WIN32
+        WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 SECURITY_WIN32 _CRT_SECURE_NO_WARNINGS
     )
     target_link_libraries(${erim_target_name} PUBLIC
         ws2_32 secur32 crypt32 ncrypt bcrypt iphlpapi
@@ -21,5 +25,5 @@ else()
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    target_compile_options(${erim_target_name} PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(${erim_target_name} PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()

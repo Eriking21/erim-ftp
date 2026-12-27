@@ -1,10 +1,10 @@
 #pragma once
 
 #if defined(ERIM_HAS_OPENSSL)
-#include <openssl/ssl.h>
-#include <openssl/err.h>
-#include <openssl/evp.h>
-#include <openssl/x509.h>
+#    include <openssl/ssl.h>
+#    include <openssl/err.h>
+#    include <openssl/evp.h>
+#    include <openssl/x509.h>
 #endif
 
 namespace erim::tls

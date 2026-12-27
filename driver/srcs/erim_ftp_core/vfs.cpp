@@ -1,56 +1,79 @@
 #include "vfs.hpp"
-#include "snapshot.hxx"
 
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
-#include <ctime>
 #include <sstream>
+
+#include "process_mgr.hpp"
+#include "snapshot.hxx"
 
 namespace erim::vfs
 {
     namespace
     {
-        std::tm to_utc_tm(int64_t epoch) noexcept {
-            std::time_t tt = static_cast<std::time_t>(epoch);
-            std::tm     out{};
-#if defined(_WIN32)
-            gmtime_s(&out, &tt);
-#else
-            gmtime_r(&tt, &out);
-#endif
+        struct UtcParts {
+            int year{1970};
+            int mon{0};   // 0..11
+            int mday{1};  // 1..31
+            int hour{0};
+            int min{0};
+            int sec{0};
+        };
+
+        UtcParts to_utc_parts(int64_t epoch) noexcept {
+            int64_t days = epoch / 86400LL;
+            int64_t sod  = epoch % 86400LL;
+            if (sod < 0) {
+                sod += 86400LL;
+                --days;
+            }
+            const int64_t z    = days + 719468LL;
+            const int64_t era  = (z >= 0 ? z : z - 146096LL) / 146097LL;
+            const uint32_t doe = (uint32_t)(z - era * 146097LL);
+            const uint32_t yoe =
+                (doe - doe / 1460u + doe / 36524u - doe / 146096u) / 365u;
+            int64_t y          = (int64_t)yoe + era * 400LL;
+            const uint32_t doy = doe - (365u * yoe + yoe / 4u - yoe / 100u);
+            const uint32_t mp  = (5u * doy + 2u) / 153u;
+            const uint32_t d   = doy - (153u * mp + 2u) / 5u + 1u;
+            const uint32_t m   = mp + (mp < 10u ? 3u : (uint32_t)(-9));
+            y += (m <= 2u) ? 1 : 0;
+
+            UtcParts out{};
+            out.year = (int)y;
+            out.mon  = (int)(m - 1u);
+            out.mday = (int)d;
+            out.hour = (int)(sod / 3600LL);
+            out.min  = (int)((sod % 3600LL) / 60LL);
+            out.sec  = (int)(sod % 60LL);
             return out;
         }
 
         std::string path_to_utf8(const std::filesystem::path& p) {
             auto u8 = p.u8string();
-            return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+            return std::string((const char*)u8.data(), u8.size());
         }
 
         std::filesystem::path utf8_to_path(std::string_view s) {
             std::u8string u8(
-                reinterpret_cast<const char8_t*>(s.data()),
-                reinterpret_cast<const char8_t*>(s.data() + s.size())
+                (const char8_t*)s.data(), (const char8_t*)(s.data() + s.size())
             );
             return std::filesystem::path(u8);
         }
-    } // namespace
+    }  // namespace
 
     ChrootVfs::ChrootVfs(std::filesystem::path root_dir, bool allow_write)
         : m_allow_write(allow_write) {
         char buf[512]{};
         const std::string s = path_to_utf8(root_dir);
-        if (erim::snapshot::fs_canonical(s.c_str(), buf, sizeof(buf))) {
+        if (erim::snapshot::fs_canonical(s.c_str(), buf, sizeof(buf)))
             m_root = utf8_to_path(buf);
-        }
-        else {
+        else
             m_root = root_dir.lexically_normal();
-        }
     }
 
     std::string ChrootVfs::normalize_virtual(
-        std::string_view cwd,
-        std::string_view input
+        std::string_view cwd, std::string_view input
     ) const {
         std::string combined;
         if (!input.empty() && (input.front() == '/' || input.front() == '\\')) {
@@ -58,9 +81,8 @@ namespace erim::vfs
         }
         else {
             combined = std::string(cwd);
-            if (combined.empty() || combined.back() != '/') {
+            if (combined.empty() || combined.back() != '/')
                 combined.push_back('/');
-            }
             combined += input;
         }
 
@@ -69,7 +91,7 @@ namespace erim::vfs
         }
 
         std::vector<std::string> parts;
-        size_t i = 0;
+        size_t i = 0u;
         while (i < combined.size()) {
             while (i < combined.size() && combined[i] == '/') ++i;
             size_t j = i;
@@ -77,7 +99,6 @@ namespace erim::vfs
             if (j > i) {
                 std::string seg = combined.substr(i, j - i);
                 if (seg == ".") {
-                    // stay
                 }
                 else if (seg == "..") {
                     if (!parts.empty()) parts.pop_back();
@@ -98,14 +119,12 @@ namespace erim::vfs
         return out;
     }
 
-    std::optional<std::filesystem::path> ChrootVfs::resolve_host(
-        std::string_view vpath
-    ) const {
-        std::string norm = normalize_virtual("/", vpath);
+    std::optional<std::filesystem::path>
+    ChrootVfs::resolve_host(std::string_view vpath) const {
+        std::string norm                = normalize_virtual("/", vpath);
         std::filesystem::path candidate = m_root;
-        if (norm.size() > 1) {
-            candidate /= utf8_to_path(std::string_view(norm).substr(1));
-        }
+        if (norm.size() > 1u)
+            candidate /= utf8_to_path(std::string_view(norm).substr(1u));
 
         char buf[512]{};
         const std::string cand_s = path_to_utf8(candidate);
@@ -114,24 +133,13 @@ namespace erim::vfs
                 ? utf8_to_path(buf)
                 : candidate.lexically_normal();
 
-        // Verify resolved path is inside or equal to m_root
         auto root_it = m_root.begin();
         auto res_it  = resolved.begin();
         for (; root_it != m_root.end(); ++root_it, ++res_it) {
             if (res_it == resolved.end()) return std::nullopt;
-#if defined(_WIN32)
-            std::string a = path_to_utf8(*root_it);
-            std::string b = path_to_utf8(*res_it);
-            std::transform(a.begin(), a.end(), a.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
-            std::transform(b.begin(), b.end(), b.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
-            if (a != b) return std::nullopt;
-#else
-            if (*root_it != *res_it) return std::nullopt;
-#endif
+            const std::string a = path_to_utf8(*root_it);
+            const std::string b = path_to_utf8(*res_it);
+            if (!erim::proc::path_seg_equal(a, b)) return std::nullopt;
         }
         return resolved;
     }
@@ -146,7 +154,7 @@ namespace erim::vfs
             return std::nullopt;
 
         VfsEntry e;
-        e.name   = path_to_utf8(hp->filename());
+        e.name = path_to_utf8(hp->filename());
         if (e.name.empty()) e.name = "/";
         e.is_dir = st.is_dir;
         e.size   = st.is_dir ? 0u : st.size;
@@ -160,7 +168,7 @@ namespace erim::vfs
         if (!hp) return out;
 
         const std::string hp_s = path_to_utf8(*hp);
-        auto cb = [](void* ctx,
+        auto cb                = [](void* ctx,
                      const erim::snapshot::FsDirEntry& de) noexcept -> bool {
             auto* vec = (std::vector<VfsEntry>*)ctx;
             VfsEntry ve;
@@ -173,20 +181,20 @@ namespace erim::vfs
         };
         erim::snapshot::fs_list_dir(hp_s.c_str(), cb, &out);
 
-        std::sort(out.begin(), out.end(), [](const VfsEntry& a, const VfsEntry& b) {
-            if (a.is_dir != b.is_dir) return a.is_dir > b.is_dir;
-            return a.name < b.name;
-        });
+        std::sort(
+            out.begin(), out.end(), [](const VfsEntry& a, const VfsEntry& b) {
+                if (a.is_dir != b.is_dir) return a.is_dir > b.is_dir;
+                return a.name < b.name;
+            }
+        );
         return out;
     }
 
     std::string ChrootVfs::format_unix_ls_line(const VfsEntry& e) {
-        static constexpr const char* kMonths[12] = {
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-        };
-        std::tm tm = to_utc_tm(e.mtime);
-        int     m  = std::clamp(tm.tm_mon, 0, 11);
+        static constexpr const char* kMonths[12] = {"Jan", "Feb", "Mar", "Apr",
+                                                    "May", "Jun", "Jul", "Aug",
+                                                    "Sep", "Oct", "Nov", "Dec"};
+        const UtcParts tm                        = to_utc_parts(e.mtime);
 
         char buf[128];
         std::snprintf(
@@ -194,38 +202,36 @@ namespace erim::vfs
             sizeof(buf),
             "%s 1 erim erim %12llu %s %2d %02d:%02d ",
             e.is_dir ? "drwxr-xr-x" : "-rw-r--r--",
-            static_cast<unsigned long long>(e.size),
-            kMonths[m],
-            tm.tm_mday,
-            tm.tm_hour,
-            tm.tm_min
+            (unsigned long long)e.size,
+            kMonths[tm.mon],
+            tm.mday,
+            tm.hour,
+            tm.min
         );
         return std::string(buf) + e.name + "\r\n";
     }
 
     std::string ChrootVfs::format_mlsd_line(const VfsEntry& e) {
         std::ostringstream oss;
-        oss << "type=" << (e.is_dir ? "dir" : "file")
-            << ";size=" << e.size
-            << ";modify=" << format_mdtm(e.mtime)
-            << "; " << e.name << "\r\n";
+        oss << "type=" << (e.is_dir ? "dir" : "file") << ";size=" << e.size
+            << ";modify=" << format_mdtm(e.mtime) << "; " << e.name << "\r\n";
         return oss.str();
     }
 
     std::string ChrootVfs::format_mdtm(int64_t mtime) {
-        std::tm tm = to_utc_tm(mtime);
-        char    buf[32];
+        const UtcParts tm = to_utc_parts(mtime);
+        char buf[32];
         std::snprintf(
             buf,
             sizeof(buf),
             "%04d%02d%02d%02d%02d%02d",
-            tm.tm_year + 1900,
-            tm.tm_mon + 1,
-            tm.tm_mday,
-            tm.tm_hour,
-            tm.tm_min,
-            tm.tm_sec
+            tm.year,
+            tm.mon + 1,
+            tm.mday,
+            tm.hour,
+            tm.min,
+            tm.sec
         );
         return buf;
     }
-}
+}  // namespace erim::vfs

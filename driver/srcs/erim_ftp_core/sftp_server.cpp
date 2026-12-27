@@ -83,12 +83,12 @@ namespace erim::server
         constexpr uint32_t SSH_FX_OP_UNSUPPORTED    = 8;
 
         // SFTP Open Flags
-        constexpr uint32_t SSH_FXF_READ  = 0x00000001u;
-        constexpr uint32_t SSH_FXF_WRITE = 0x00000002u;
-        constexpr uint32_t SSH_FXF_APPEND = 0x00000004u;
-        constexpr uint32_t SSH_FXF_CREAT = 0x00000008u;
-        constexpr uint32_t SSH_FXF_TRUNC = 0x00000010u;
-        constexpr uint32_t SSH_FXF_EXCL  = 0x00000020u;
+        [[maybe_unused]] constexpr uint32_t SSH_FXF_READ = 0x00000001u;
+        constexpr uint32_t SSH_FXF_WRITE                 = 0x00000002u;
+        constexpr uint32_t SSH_FXF_APPEND                = 0x00000004u;
+        constexpr uint32_t SSH_FXF_CREAT                 = 0x00000008u;
+        constexpr uint32_t SSH_FXF_TRUNC                 = 0x00000010u;
+        constexpr uint32_t SSH_FXF_EXCL                  = 0x00000020u;
 
         // SFTP Attr Flags
         constexpr uint32_t SSH_FILEXFER_ATTR_SIZE        = 0x00000001u;
@@ -96,30 +96,28 @@ namespace erim::server
         constexpr uint32_t SSH_FILEXFER_ATTR_ACMODTIME   = 0x00000008u;
 
         class ByteWriter {
-        public:
-            void put_u8(uint8_t v) {
-                m_buf.push_back(v);
-            }
+           public:
+            void put_u8(uint8_t v) { m_buf.push_back(v); }
             void put_u32(uint32_t v) {
-                m_buf.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
-                m_buf.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
-                m_buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
-                m_buf.push_back(static_cast<uint8_t>(v & 0xFFu));
+                m_buf.push_back((uint8_t)((v >> 24) & 0xFFu));
+                m_buf.push_back((uint8_t)((v >> 16) & 0xFFu));
+                m_buf.push_back((uint8_t)((v >> 8) & 0xFFu));
+                m_buf.push_back((uint8_t)(v & 0xFFu));
             }
             void put_u64(uint64_t v) {
-                put_u32(static_cast<uint32_t>((v >> 32) & 0xFFFFFFFFu));
-                put_u32(static_cast<uint32_t>(v & 0xFFFFFFFFu));
+                put_u32((uint32_t)((v >> 32) & 0xFFFFFFFFu));
+                put_u32((uint32_t)(v & 0xFFFFFFFFu));
             }
             void put_raw(const void* data, size_t len) {
-                const auto* p = static_cast<const uint8_t*>(data);
+                const auto* p = (const uint8_t*)(data);
                 m_buf.insert(m_buf.end(), p, p + len);
             }
             void put_str(std::string_view s) {
-                put_u32(static_cast<uint32_t>(s.size()));
+                put_u32((uint32_t)(s.size()));
                 put_raw(s.data(), s.size());
             }
             void put_bytes(std::span<const uint8_t> b) {
-                put_u32(static_cast<uint32_t>(b.size()));
+                put_u32((uint32_t)(b.size()));
                 put_raw(b.data(), b.size());
             }
             void put_mpint(std::span<const uint8_t> be_unsigned) {
@@ -129,9 +127,9 @@ namespace erim::server
                     put_u32(0);
                     return;
                 }
-                bool   need_zero = (be_unsigned[i] & 0x80u) != 0;
-                size_t len       = (be_unsigned.size() - i) + (need_zero ? 1u : 0u);
-                put_u32(static_cast<uint32_t>(len));
+                bool need_zero = (be_unsigned[i] & 0x80u) != 0;
+                size_t len = (be_unsigned.size() - i) + (need_zero ? 1u : 0u);
+                put_u32((uint32_t)(len));
                 if (need_zero) put_u8(0);
                 put_raw(be_unsigned.data() + i, be_unsigned.size() - i);
             }
@@ -142,7 +140,7 @@ namespace erim::server
                 );
                 put_u64(e.size);
                 put_u32(e.is_dir ? 0040755u : 0100644u);
-                uint32_t ts = static_cast<uint32_t>(e.mtime > 0 ? e.mtime : 0);
+                uint32_t ts = (uint32_t)(e.mtime > 0 ? e.mtime : 0);
                 put_u32(ts);
                 put_u32(ts);
             }
@@ -151,13 +149,14 @@ namespace erim::server
                 return m_buf;
             }
 
-        private:
+           private:
             std::vector<uint8_t> m_buf;
         };
 
         class ByteReader {
-        public:
-            ByteReader(const uint8_t* data, size_t len) : m_data(data), m_len(len) {}
+           public:
+            ByteReader(const uint8_t* data, size_t len)
+                : m_data(data), m_len(len) {}
 
             bool get_u8(uint8_t& out) {
                 if (m_pos + 1 > m_len) return false;
@@ -166,23 +165,23 @@ namespace erim::server
             }
             bool get_u32(uint32_t& out) {
                 if (m_pos + 4 > m_len) return false;
-                out = (static_cast<uint32_t>(m_data[m_pos]) << 24)
-                    | (static_cast<uint32_t>(m_data[m_pos + 1]) << 16)
-                    | (static_cast<uint32_t>(m_data[m_pos + 2]) << 8)
-                    | static_cast<uint32_t>(m_data[m_pos + 3]);
+                out = ((uint32_t)(m_data[m_pos]) << 24)
+                      | ((uint32_t)(m_data[m_pos + 1]) << 16)
+                      | ((uint32_t)(m_data[m_pos + 2]) << 8)
+                      | (uint32_t)(m_data[m_pos + 3]);
                 m_pos += 4;
                 return true;
             }
             bool get_u64(uint64_t& out) {
                 uint32_t hi = 0, lo = 0;
                 if (!get_u32(hi) || !get_u32(lo)) return false;
-                out = (static_cast<uint64_t>(hi) << 32) | static_cast<uint64_t>(lo);
+                out = ((uint64_t)(hi) << 32) | (uint64_t)(lo);
                 return true;
             }
             bool get_str(std::string& out) {
                 uint32_t n = 0;
                 if (!get_u32(n) || m_pos + n > m_len) return false;
-                out.assign(reinterpret_cast<const char*>(m_data + m_pos), n);
+                out.assign((const char*)(m_data + m_pos), n);
                 m_pos += n;
                 return true;
             }
@@ -199,10 +198,10 @@ namespace erim::server
                 return true;
             }
 
-        private:
+           private:
             const uint8_t* m_data;
-            size_t         m_len;
-            size_t         m_pos{0};
+            size_t m_len;
+            size_t m_pos{0};
         };
 
         struct HostKeyPair {
@@ -238,25 +237,25 @@ namespace erim::server
 
         std::vector<uint8_t> base64_decode(std::string_view in) {
             static constexpr int8_t kDec[128] = {
-                -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-                -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-                -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,-1,63,
-                52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,
-                -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,
-                15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,-1,
-                -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,
-                41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1
+                -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+                -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+                -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, -1, -1, 63,
+                52, 53, 54, 55, 56, 57, 58, 59, 60, 61, -1, -1, -1, -1, -1, -1,
+                -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14,
+                15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, -1, -1, -1, -1, -1,
+                -1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+                41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, -1, -1, -1, -1, -1
             };
             std::vector<uint8_t> out;
-            uint32_t             val  = 0;
-            int                  bits = -8;
+            uint32_t val = 0;
+            int bits     = -8;
             for (unsigned char c : in) {
                 if (c == '=') break;
                 if (c >= 128 || kDec[c] < 0) continue;
-                val = (val << 6) | static_cast<uint32_t>(kDec[c]);
+                val = (val << 6) | (uint32_t)(kDec[c]);
                 bits += 6;
                 if (bits >= 0) {
-                    out.push_back(static_cast<uint8_t>((val >> bits) & 0xFFu));
+                    out.push_back((uint8_t)((val >> bits) & 0xFFu));
                     bits -= 8;
                 }
             }
@@ -268,16 +267,20 @@ namespace erim::server
         std::vector<erim::crypto::Key32> load_authorized_ed25519_keys() {
             std::vector<erim::crypto::Key32> keys;
             std::vector<std::filesystem::path> paths;
-            paths.push_back(erim::proc::get_state_directory() / "authorized_keys");
+            paths.push_back(
+                erim::proc::get_state_directory() / "authorized_keys"
+            );
             std::string home = erim::proc::get_env_var("USERPROFILE");
             if (home.empty()) home = erim::proc::get_env_var("HOME");
             if (!home.empty()) {
-                paths.push_back(std::filesystem::path(home) / ".ssh" / "authorized_keys");
+                paths.push_back(
+                    std::filesystem::path(home) / ".ssh" / "authorized_keys"
+                );
             }
 
             for (const auto& p : paths) {
-                uint8_t* raw   = nullptr;
-                size_t raw_len = 0u;
+                uint8_t* raw         = nullptr;
+                size_t raw_len       = 0u;
                 const std::string ps = p.string();
                 if (!erim::snapshot::fs_read_all(ps.c_str(), &raw, &raw_len))
                     continue;
@@ -295,10 +298,11 @@ namespace erim::server
                     if (type != "ssh-ed25519") continue;
                     size_t start = line.find_first_not_of(' ', sp1);
                     if (start == std::string::npos) continue;
-                    size_t end   = line.find_first_of(" \r\n\t", start);
-                    std::string_view b64 = (end == std::string::npos)
-                                               ? std::string_view(line).substr(start)
-                                               : std::string_view(line).substr(start, end - start);
+                    size_t end = line.find_first_of(" \r\n\t", start);
+                    std::string_view b64 =
+                        (end == std::string::npos)
+                            ? std::string_view(line).substr(start)
+                            : std::string_view(line).substr(start, end - start);
                     auto blob = base64_decode(b64);
                     ByteReader br(blob.data(), blob.size());
                     std::string ktype;
@@ -331,7 +335,8 @@ namespace erim::server
             bool& allow_write_out
         ) {
             for (const auto& r : rules) {
-                if (r.is_exact_user() && erim::crypto::constant_time_eq(r.username, user)) {
+                if (r.is_exact_user()
+                    && erim::crypto::constant_time_eq(r.username, user)) {
                     allow_write_out = r.allow_write;
                     return true;
                 }
@@ -346,7 +351,7 @@ namespace erim::server
         }
 
         class SshTransport final {
-        public:
+           public:
             explicit SshTransport(erim::net::SocketHandle fd) : m_fd(fd) {}
 
             bool send_packet(std::span<const uint8_t> payload) {
@@ -355,32 +360,38 @@ namespace erim::server
                 size_t pad_len    = block_size - (base_len % block_size);
                 if (pad_len < 4) pad_len += block_size;
 
-                uint32_t pkt_len = static_cast<uint32_t>(1 + payload.size() + pad_len);
+                uint32_t pkt_len = (uint32_t)(1 + payload.size() + pad_len);
                 std::vector<uint8_t> pkt(4 + pkt_len);
-                pkt[0] = static_cast<uint8_t>((pkt_len >> 24) & 0xFFu);
-                pkt[1] = static_cast<uint8_t>((pkt_len >> 16) & 0xFFu);
-                pkt[2] = static_cast<uint8_t>((pkt_len >> 8) & 0xFFu);
-                pkt[3] = static_cast<uint8_t>(pkt_len & 0xFFu);
-                pkt[4] = static_cast<uint8_t>(pad_len);
+                pkt[0] = (uint8_t)((pkt_len >> 24) & 0xFFu);
+                pkt[1] = (uint8_t)((pkt_len >> 16) & 0xFFu);
+                pkt[2] = (uint8_t)((pkt_len >> 8) & 0xFFu);
+                pkt[3] = (uint8_t)(pkt_len & 0xFFu);
+                pkt[4] = (uint8_t)(pad_len);
                 if (!payload.empty()) {
                     std::memcpy(pkt.data() + 5, payload.data(), payload.size());
                 }
-                erim::crypto::random_bytes(pkt.data() + 5 + payload.size(), pad_len);
+                erim::crypto::random_bytes(
+                    pkt.data() + 5 + payload.size(), pad_len
+                );
 
                 std::vector<uint8_t> mac_bytes;
                 if (m_enc_s2c) {
                     ByteWriter mac_in;
                     mac_in.put_u32(m_seq_s2c);
                     mac_in.put_raw(pkt.data(), pkt.size());
-                    auto mac = erim::crypto::hmac_sha256(m_mac_s2c, mac_in.data());
+                    auto mac =
+                        erim::crypto::hmac_sha256(m_mac_s2c, mac_in.data());
                     mac_bytes.assign(mac.begin(), mac.end());
                     m_cipher_s2c.process(pkt.data(), pkt.size());
                 }
 
                 ++m_seq_s2c;
-                if (!erim::net::send_all(m_fd, pkt.data(), pkt.size())) return false;
+                if (!erim::net::send_all(m_fd, pkt.data(), pkt.size()))
+                    return false;
                 if (!mac_bytes.empty()) {
-                    if (!erim::net::send_all(m_fd, mac_bytes.data(), mac_bytes.size())) {
+                    if (!erim::net::send_all(
+                            m_fd, mac_bytes.data(), mac_bytes.size()
+                        )) {
                         return false;
                     }
                 }
@@ -393,27 +404,29 @@ namespace erim::server
                 if (m_enc_c2s) {
                     m_cipher_c2s.process(hdr, 4);
                 }
-                uint32_t pkt_len = (static_cast<uint32_t>(hdr[0]) << 24)
-                                 | (static_cast<uint32_t>(hdr[1]) << 16)
-                                 | (static_cast<uint32_t>(hdr[2]) << 8)
-                                 | static_cast<uint32_t>(hdr[3]);
+                uint32_t pkt_len =
+                    ((uint32_t)(hdr[0]) << 24) | ((uint32_t)(hdr[1]) << 16)
+                    | ((uint32_t)(hdr[2]) << 8) | (uint32_t)(hdr[3]);
                 if (pkt_len < 2 || pkt_len > 350000u) return false;
 
                 std::vector<uint8_t> body(pkt_len);
-                if (!erim::net::recv_exact(m_fd, body.data(), pkt_len)) return false;
+                if (!erim::net::recv_exact(m_fd, body.data(), pkt_len))
+                    return false;
                 if (m_enc_c2s) {
                     m_cipher_c2s.process(body.data(), pkt_len);
                 }
 
                 if (m_enc_c2s) {
                     uint8_t recv_mac[32];
-                    if (!erim::net::recv_exact(m_fd, recv_mac, 32)) return false;
+                    if (!erim::net::recv_exact(m_fd, recv_mac, 32))
+                        return false;
 
                     ByteWriter mac_in;
                     mac_in.put_u32(m_seq_c2s);
                     mac_in.put_raw(hdr, 4);
                     mac_in.put_raw(body.data(), body.size());
-                    auto calc_mac = erim::crypto::hmac_sha256(m_mac_c2s, mac_in.data());
+                    auto calc_mac =
+                        erim::crypto::hmac_sha256(m_mac_c2s, mac_in.data());
                     if (!erim::crypto::constant_time_eq(calc_mac, recv_mac)) {
                         return false;
                     }
@@ -421,9 +434,11 @@ namespace erim::server
 
                 ++m_seq_c2s;
                 uint8_t pad_len = body[0];
-                if (static_cast<size_t>(pad_len) + 1u > body.size()) return false;
+                if ((size_t)(pad_len) + 1u > body.size()) return false;
                 size_t pay_len = body.size() - 1u - pad_len;
-                payload_out.assign(body.begin() + 1, body.begin() + 1 + static_cast<ptrdiff_t>(pay_len));
+                payload_out.assign(
+                    body.begin() + 1, body.begin() + 1 + (ptrdiff_t)(pay_len)
+                );
                 return true;
             }
 
@@ -447,16 +462,16 @@ namespace erim::server
                 m_enc_c2s = true;
             }
 
-        private:
+           private:
             erim::net::SocketHandle m_fd;
-            uint32_t                m_seq_c2s{0};
-            uint32_t                m_seq_s2c{0};
-            bool                    m_enc_c2s{false};
-            bool                    m_enc_s2c{false};
+            uint32_t m_seq_c2s{0};
+            uint32_t m_seq_s2c{0};
+            bool m_enc_c2s{false};
+            bool m_enc_s2c{false};
             erim::crypto::Aes256Ctr m_cipher_c2s;
             erim::crypto::Aes256Ctr m_cipher_s2c;
-            erim::crypto::Key32     m_mac_c2s{};
-            erim::crypto::Key32     m_mac_s2c{};
+            erim::crypto::Key32 m_mac_c2s{};
+            erim::crypto::Key32 m_mac_s2c{};
         };
 
         std::vector<uint8_t> derive_ssh_key(
@@ -469,7 +484,7 @@ namespace erim::server
             ByteWriter w1;
             w1.put_raw(mpint_k.data(), mpint_k.size());
             w1.put_raw(h.data(), h.size());
-            w1.put_u8(static_cast<uint8_t>(letter));
+            w1.put_u8((uint8_t)(letter));
             w1.put_raw(session_id.data(), session_id.size());
             auto k = erim::crypto::sha256(w1.data());
 
@@ -487,31 +502,32 @@ namespace erim::server
         }
 
         struct OpenHandle {
-            bool                             is_dir{false};
-            std::string                      vpath;
+            bool is_dir{false};
+            std::string vpath;
             std::vector<erim::vfs::VfsEntry> dir_entries;
-            size_t                           dir_index{0};
+            size_t dir_index{0};
             struct FsCloser {
                 void operator()(void* h) const noexcept {
                     erim::snapshot::fs_close(h);
                 }
             };
-            std::unique_ptr<void, FsCloser>  file;
+            std::unique_ptr<void, FsCloser> file;
         };
 
         class SftpSession final {
-        public:
-            explicit SftpSession(const erim::vfs::ChrootVfs& vfs) : m_vfs(vfs) {}
+           public:
+            explicit SftpSession(const erim::vfs::ChrootVfs& vfs)
+                : m_vfs(vfs) {}
 
             std::vector<uint8_t> feed(std::span<const uint8_t> incoming) {
                 m_rx.insert(m_rx.end(), incoming.begin(), incoming.end());
                 std::vector<uint8_t> responses;
 
                 while (m_rx.size() >= 4) {
-                    uint32_t len = (static_cast<uint32_t>(m_rx[0]) << 24)
-                                 | (static_cast<uint32_t>(m_rx[1]) << 16)
-                                 | (static_cast<uint32_t>(m_rx[2]) << 8)
-                                 | static_cast<uint32_t>(m_rx[3]);
+                    uint32_t len = ((uint32_t)(m_rx[0]) << 24)
+                                   | ((uint32_t)(m_rx[1]) << 16)
+                                   | ((uint32_t)(m_rx[2]) << 8)
+                                   | (uint32_t)(m_rx[3]);
                     if (len == 0 || len > 512000u) {
                         m_rx.clear();
                         break;
@@ -519,25 +535,27 @@ namespace erim::server
                     if (m_rx.size() < 4u + len) break;
 
                     ByteReader r(m_rx.data() + 4, len);
-                    auto       resp = handle_packet(r);
-                    m_rx.erase(m_rx.begin(), m_rx.begin() + static_cast<ptrdiff_t>(4u + len));
+                    auto resp = handle_packet(r);
+                    m_rx.erase(
+                        m_rx.begin(), m_rx.begin() + (ptrdiff_t)(4u + len)
+                    );
 
                     if (!resp.empty()) {
                         ByteWriter framed;
-                        framed.put_u32(static_cast<uint32_t>(resp.size()));
+                        framed.put_u32((uint32_t)(resp.size()));
                         framed.put_raw(resp.data(), resp.size());
-                        responses.insert(responses.end(), framed.data().begin(), framed.data().end());
+                        responses.insert(
+                            responses.end(), framed.data().begin(),
+                            framed.data().end()
+                        );
                     }
                 }
                 return responses;
             }
 
-        private:
-            std::vector<uint8_t> make_status(
-                uint32_t id,
-                uint32_t code,
-                std::string_view msg
-            ) {
+           private:
+            std::vector<uint8_t>
+            make_status(uint32_t id, uint32_t code, std::string_view msg) {
                 ByteWriter w;
                 w.put_u8(SSH_FXP_STATUS);
                 w.put_u32(id);
@@ -571,10 +589,14 @@ namespace erim::server
 
                 if (type == SSH_FXP_REALPATH) {
                     std::string p;
-                    if (!r.get_str(p)) return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
+                    if (!r.get_str(p))
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Bad packet"
+                        );
                     std::string norm = m_vfs.normalize_virtual("/", p);
-                    auto        st   = m_vfs.stat(norm);
-                    erim::vfs::VfsEntry e = st.value_or(erim::vfs::VfsEntry{norm, true, 0, 0});
+                    auto st          = m_vfs.stat(norm);
+                    erim::vfs::VfsEntry e =
+                        st.value_or(erim::vfs::VfsEntry{norm, true, 0, 0});
 
                     ByteWriter w;
                     w.put_u8(SSH_FXP_NAME);
@@ -588,9 +610,15 @@ namespace erim::server
 
                 if (type == SSH_FXP_STAT || type == SSH_FXP_LSTAT) {
                     std::string p;
-                    if (!r.get_str(p)) return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
+                    if (!r.get_str(p))
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Bad packet"
+                        );
                     auto st = m_vfs.stat(m_vfs.normalize_virtual("/", p));
-                    if (!st) return make_status(req_id, SSH_FX_NO_SUCH_FILE, "No such file");
+                    if (!st)
+                        return make_status(
+                            req_id, SSH_FX_NO_SUCH_FILE, "No such file"
+                        );
 
                     ByteWriter w;
                     w.put_u8(SSH_FXP_ATTRS);
@@ -601,13 +629,21 @@ namespace erim::server
 
                 if (type == SSH_FXP_FSTAT) {
                     std::string hid;
-                    if (!r.get_str(hid)) return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
+                    if (!r.get_str(hid))
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Bad packet"
+                        );
                     auto it = m_handles.find(hid);
                     if (it == m_handles.end()) {
-                        return make_status(req_id, SSH_FX_FAILURE, "Invalid handle");
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Invalid handle"
+                        );
                     }
                     auto st = m_vfs.stat(it->second.vpath);
-                    if (!st) return make_status(req_id, SSH_FX_NO_SUCH_FILE, "No such file");
+                    if (!st)
+                        return make_status(
+                            req_id, SSH_FX_NO_SUCH_FILE, "No such file"
+                        );
                     ByteWriter w;
                     w.put_u8(SSH_FXP_ATTRS);
                     w.put_u32(req_id);
@@ -617,11 +653,16 @@ namespace erim::server
 
                 if (type == SSH_FXP_OPENDIR) {
                     std::string p;
-                    if (!r.get_str(p)) return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
+                    if (!r.get_str(p))
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Bad packet"
+                        );
                     std::string norm = m_vfs.normalize_virtual("/", p);
-                    auto        st   = m_vfs.stat(norm);
+                    auto st          = m_vfs.stat(norm);
                     if (!st || !st->is_dir) {
-                        return make_status(req_id, SSH_FX_NO_SUCH_FILE, "Not a directory");
+                        return make_status(
+                            req_id, SSH_FX_NO_SUCH_FILE, "Not a directory"
+                        );
                     }
                     OpenHandle oh;
                     oh.is_dir      = true;
@@ -638,25 +679,37 @@ namespace erim::server
 
                 if (type == SSH_FXP_READDIR) {
                     std::string hid;
-                    if (!r.get_str(hid)) return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
+                    if (!r.get_str(hid))
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Bad packet"
+                        );
                     auto it = m_handles.find(hid);
                     if (it == m_handles.end() || !it->second.is_dir) {
-                        return make_status(req_id, SSH_FX_FAILURE, "Invalid dir handle");
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Invalid dir handle"
+                        );
                     }
                     auto& oh = it->second;
                     if (oh.dir_index >= oh.dir_entries.size()) {
-                        return make_status(req_id, SSH_FX_EOF, "End of directory");
+                        return make_status(
+                            req_id, SSH_FX_EOF, "End of directory"
+                        );
                     }
 
-                    size_t batch = std::min<size_t>(64, oh.dir_entries.size() - oh.dir_index);
+                    size_t batch = std::min<size_t>(
+                        64, oh.dir_entries.size() - oh.dir_index
+                    );
                     ByteWriter w;
                     w.put_u8(SSH_FXP_NAME);
                     w.put_u32(req_id);
-                    w.put_u32(static_cast<uint32_t>(batch));
+                    w.put_u32((uint32_t)(batch));
                     for (size_t i = 0; i < batch; ++i) {
-                        const auto& e    = oh.dir_entries[oh.dir_index++];
-                        std::string line = erim::vfs::ChrootVfs::format_unix_ls_line(e);
-                        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
+                        const auto& e = oh.dir_entries[oh.dir_index++];
+                        std::string line =
+                            erim::vfs::ChrootVfs::format_unix_ls_line(e);
+                        while (!line.empty()
+                               && (line.back() == '\r'
+                                   || line.back() == '\n')) {
                             line.pop_back();
                         }
                         w.put_str(e.name);
@@ -668,29 +721,44 @@ namespace erim::server
 
                 if (type == SSH_FXP_OPEN) {
                     std::string p;
-                    uint32_t    pflags = 0;
+                    uint32_t pflags = 0;
                     if (!r.get_str(p) || !r.get_u32(pflags)) {
-                        return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Bad packet"
+                        );
                     }
-                    bool wants_write = (pflags & (SSH_FXF_WRITE | SSH_FXF_APPEND | SSH_FXF_CREAT
-                                                  | SSH_FXF_TRUNC | SSH_FXF_EXCL)) != 0;
+                    bool wants_write =
+                        (pflags
+                         & (SSH_FXF_WRITE | SSH_FXF_APPEND | SSH_FXF_CREAT
+                            | SSH_FXF_TRUNC | SSH_FXF_EXCL))
+                        != 0;
                     if (wants_write && !m_vfs.can_write()) {
-                        return make_status(req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode");
+                        return make_status(
+                            req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode"
+                        );
                     }
 
                     std::string norm = m_vfs.normalize_virtual("/", p);
-                    auto        hp   = m_vfs.resolve_host(norm);
-                    if (!hp) return make_status(req_id, SSH_FX_PERMISSION_DENIED, "Invalid path");
+                    auto hp          = m_vfs.resolve_host(norm);
+                    if (!hp)
+                        return make_status(
+                            req_id, SSH_FX_PERMISSION_DENIED, "Invalid path"
+                        );
 
                     const std::string hp_s = hp->string();
                     erim::snapshot::FsStat st{};
                     const bool exists =
                         erim::snapshot::fs_stat(hp_s.c_str(), &st) && st.exists;
-                    if ((pflags & SSH_FXF_EXCL) && (pflags & SSH_FXF_CREAT) && exists) {
-                        return make_status(req_id, SSH_FX_FAILURE, "File already exists");
+                    if ((pflags & SSH_FXF_EXCL) && (pflags & SSH_FXF_CREAT)
+                        && exists) {
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "File already exists"
+                        );
                     }
                     if (!exists && !(pflags & SSH_FXF_CREAT)) {
-                        return make_status(req_id, SSH_FX_NO_SUCH_FILE, "No such file");
+                        return make_status(
+                            req_id, SSH_FX_NO_SUCH_FILE, "No such file"
+                        );
                     }
 
                     uint32_t mode = erim::snapshot::kFsOpenRead;
@@ -708,7 +776,9 @@ namespace erim::server
 
                     void* fh = erim::snapshot::fs_open(hp_s.c_str(), mode);
                     if (!fh) {
-                        return make_status(req_id, SSH_FX_FAILURE, "Cannot open file");
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Cannot open file"
+                        );
                     }
 
                     OpenHandle oh;
@@ -725,20 +795,27 @@ namespace erim::server
 
                 if (type == SSH_FXP_READ) {
                     std::string hid;
-                    uint64_t    offset = 0;
-                    uint32_t    len    = 0;
-                    if (!r.get_str(hid) || !r.get_u64(offset) || !r.get_u32(len)) {
-                        return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
+                    uint64_t offset = 0;
+                    uint32_t len    = 0;
+                    if (!r.get_str(hid) || !r.get_u64(offset)
+                        || !r.get_u32(len)) {
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Bad packet"
+                        );
                     }
                     auto it = m_handles.find(hid);
-                    if (it == m_handles.end() || it->second.is_dir || !it->second.file) {
-                        return make_status(req_id, SSH_FX_FAILURE, "Invalid file handle");
+                    if (it == m_handles.end() || it->second.is_dir
+                        || !it->second.file) {
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Invalid file handle"
+                        );
                     }
                     void* f = it->second.file.get();
                     erim::snapshot::fs_seek(f, (int64_t)offset, SEEK_SET);
-                    size_t            to_read = std::min<size_t>(len, 32768u);
+                    size_t to_read = std::min<size_t>(len, 32768u);
                     std::vector<char> buf(to_read);
-                    const size_t got = erim::snapshot::fs_read(f, buf.data(), to_read);
+                    const size_t got =
+                        erim::snapshot::fs_read(f, buf.data(), to_read);
                     if (got == 0u) {
                         return make_status(req_id, SSH_FX_EOF, "EOF");
                     }
@@ -753,17 +830,25 @@ namespace erim::server
 
                 if (type == SSH_FXP_WRITE) {
                     if (!m_vfs.can_write()) {
-                        return make_status(req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode");
+                        return make_status(
+                            req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode"
+                        );
                     }
-                    std::string          hid;
-                    uint64_t             offset = 0;
+                    std::string hid;
+                    uint64_t offset = 0;
                     std::vector<uint8_t> data;
-                    if (!r.get_str(hid) || !r.get_u64(offset) || !r.get_bytes(data)) {
-                        return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
+                    if (!r.get_str(hid) || !r.get_u64(offset)
+                        || !r.get_bytes(data)) {
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Bad packet"
+                        );
                     }
                     auto it = m_handles.find(hid);
-                    if (it == m_handles.end() || it->second.is_dir || !it->second.file) {
-                        return make_status(req_id, SSH_FX_FAILURE, "Invalid file handle");
+                    if (it == m_handles.end() || it->second.is_dir
+                        || !it->second.file) {
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Invalid file handle"
+                        );
                     }
                     void* f = it->second.file.get();
                     erim::snapshot::fs_seek(f, (int64_t)offset, SEEK_SET);
@@ -772,24 +857,34 @@ namespace erim::server
                          == data.size())
                         && erim::snapshot::fs_flush(f);
                     return make_status(
-                        req_id, ok ? SSH_FX_OK : SSH_FX_FAILURE, ok ? "OK" : "Write failed"
+                        req_id, ok ? SSH_FX_OK : SSH_FX_FAILURE,
+                        ok ? "OK" : "Write failed"
                     );
                 }
 
                 if (type == SSH_FXP_CLOSE) {
                     std::string hid;
-                    if (!r.get_str(hid)) return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
+                    if (!r.get_str(hid))
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Bad packet"
+                        );
                     m_handles.erase(hid);
                     return make_status(req_id, SSH_FX_OK, "OK");
                 }
 
                 if (type == SSH_FXP_REMOVE) {
                     if (!m_vfs.can_write()) {
-                        return make_status(req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode");
+                        return make_status(
+                            req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode"
+                        );
                     }
                     std::string p;
-                    if (!r.get_str(p)) return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
-                    auto hp = m_vfs.resolve_host(m_vfs.normalize_virtual("/", p));
+                    if (!r.get_str(p))
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Bad packet"
+                        );
+                    auto hp =
+                        m_vfs.resolve_host(m_vfs.normalize_virtual("/", p));
                     erim::snapshot::FsStat st{};
                     const std::string hp_s = hp ? hp->string() : std::string{};
                     if (hp && erim::snapshot::fs_stat(hp_s.c_str(), &st)
@@ -802,11 +897,17 @@ namespace erim::server
 
                 if (type == SSH_FXP_MKDIR) {
                     if (!m_vfs.can_write()) {
-                        return make_status(req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode");
+                        return make_status(
+                            req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode"
+                        );
                     }
                     std::string p;
-                    if (!r.get_str(p)) return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
-                    auto hp = m_vfs.resolve_host(m_vfs.normalize_virtual("/", p));
+                    if (!r.get_str(p))
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Bad packet"
+                        );
+                    auto hp =
+                        m_vfs.resolve_host(m_vfs.normalize_virtual("/", p));
                     const std::string hp_s = hp ? hp->string() : std::string{};
                     if (hp && erim::snapshot::fs_mkdir(hp_s.c_str(), false)) {
                         return make_status(req_id, SSH_FX_OK, "OK");
@@ -816,12 +917,17 @@ namespace erim::server
 
                 if (type == SSH_FXP_RMDIR) {
                     if (!m_vfs.can_write()) {
-                        return make_status(req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode");
+                        return make_status(
+                            req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode"
+                        );
                     }
                     std::string p;
-                    if (!r.get_str(p)) return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
+                    if (!r.get_str(p))
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Bad packet"
+                        );
                     std::string vt = m_vfs.normalize_virtual("/", p);
-                    auto        hp = m_vfs.resolve_host(vt);
+                    auto hp        = m_vfs.resolve_host(vt);
                     erim::snapshot::FsStat st{};
                     const std::string hp_s = hp ? hp->string() : std::string{};
                     if (vt != "/" && hp
@@ -835,14 +941,20 @@ namespace erim::server
 
                 if (type == SSH_FXP_RENAME) {
                     if (!m_vfs.can_write()) {
-                        return make_status(req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode");
+                        return make_status(
+                            req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode"
+                        );
                     }
                     std::string oldp, newp;
                     if (!r.get_str(oldp) || !r.get_str(newp)) {
-                        return make_status(req_id, SSH_FX_FAILURE, "Bad packet");
+                        return make_status(
+                            req_id, SSH_FX_FAILURE, "Bad packet"
+                        );
                     }
-                    auto hp1 = m_vfs.resolve_host(m_vfs.normalize_virtual("/", oldp));
-                    auto hp2 = m_vfs.resolve_host(m_vfs.normalize_virtual("/", newp));
+                    auto hp1 =
+                        m_vfs.resolve_host(m_vfs.normalize_virtual("/", oldp));
+                    auto hp2 =
+                        m_vfs.resolve_host(m_vfs.normalize_virtual("/", newp));
                     if (hp1 && hp2
                         && erim::snapshot::fs_rename(
                             hp1->string().c_str(), hp2->string().c_str()
@@ -855,18 +967,21 @@ namespace erim::server
                 if (type == SSH_FXP_SETSTAT || type == SSH_FXP_FSETSTAT) {
                     return make_status(
                         req_id,
-                        m_vfs.can_write() ? SSH_FX_OK : SSH_FX_PERMISSION_DENIED,
+                        m_vfs.can_write() ? SSH_FX_OK
+                                          : SSH_FX_PERMISSION_DENIED,
                         m_vfs.can_write() ? "OK" : "Read-only mode"
                     );
                 }
 
-                return make_status(req_id, SSH_FX_OP_UNSUPPORTED, "Unsupported operation");
+                return make_status(
+                    req_id, SSH_FX_OP_UNSUPPORTED, "Unsupported operation"
+                );
             }
 
-            const erim::vfs::ChrootVfs&                  m_vfs;
-            std::vector<uint8_t>                         m_rx;
-            uint64_t                                     m_next_handle{0};
-            std::unordered_map<std::string, OpenHandle>  m_handles;
+            const erim::vfs::ChrootVfs& m_vfs;
+            std::vector<uint8_t> m_rx;
+            uint64_t m_next_handle{0};
+            std::unordered_map<std::string, OpenHandle> m_handles;
         };
 
         void handle_sftp_client(
@@ -878,7 +993,7 @@ namespace erim::server
             erim::net::set_socket_timeout(cfd, 120000);
 
             const std::string server_ver = "SSH-2.0-erim_ftp_1.0";
-            std::string       banner     = server_ver + "\r\n";
+            std::string banner           = server_ver + "\r\n";
             if (!erim::net::send_all(cfd, banner.data(), banner.size())) {
                 erim::net::close_socket(cfd);
                 return;
@@ -947,7 +1062,7 @@ namespace erim::server
                 if (!pkt.empty() && pkt[0] == SSH_MSG_KEX_ECDH_INIT) break;
             }
 
-            ByteReader           r_kex(pkt.data() + 1, pkt.size() - 1);
+            ByteReader r_kex(pkt.data() + 1, pkt.size() - 1);
             std::vector<uint8_t> q_c_vec;
             if (!r_kex.get_bytes(q_c_vec) || q_c_vec.size() != 32) {
                 erim::net::close_socket(cfd);
@@ -959,8 +1074,9 @@ namespace erim::server
 
             erim::crypto::Key32 e_priv{};
             erim::crypto::random_bytes(e_priv.data(), 32);
-            erim::crypto::Key32 q_s      = erim::crypto::x25519_public_key(e_priv);
-            erim::crypto::Key32 shared_k = erim::crypto::x25519_scalarmult(e_priv, q_c);
+            erim::crypto::Key32 q_s = erim::crypto::x25519_public_key(e_priv);
+            erim::crypto::Key32 shared_k =
+                erim::crypto::x25519_scalarmult(e_priv, q_c);
 
             // Reject all-zero shared secret
             uint8_t non_zero = 0;
@@ -990,9 +1106,11 @@ namespace erim::server
             h_in.put_bytes(q_s);
             h_in.put_raw(mpint_k.data().data(), mpint_k.data().size());
 
-            erim::crypto::Hash256 exchange_h = erim::crypto::sha256(h_in.data());
-            erim::crypto::Sig64   raw_sig =
-                erim::crypto::ed25519_sign(host_key.seed, host_key.pub, exchange_h);
+            erim::crypto::Hash256 exchange_h =
+                erim::crypto::sha256(h_in.data());
+            erim::crypto::Sig64 raw_sig = erim::crypto::ed25519_sign(
+                host_key.seed, host_key.pub, exchange_h
+            );
 
             ByteWriter sig_blob;
             sig_blob.put_str("ssh-ed25519");
@@ -1017,14 +1135,20 @@ namespace erim::server
             }
 
             // Derive session keys
-            auto iv_c2s_v  = derive_ssh_key(mpint_k.data(), exchange_h, 'A', exchange_h, 16);
-            auto iv_s2c_v  = derive_ssh_key(mpint_k.data(), exchange_h, 'B', exchange_h, 16);
-            auto key_c2s_v = derive_ssh_key(mpint_k.data(), exchange_h, 'C', exchange_h, 32);
-            auto key_s2c_v = derive_ssh_key(mpint_k.data(), exchange_h, 'D', exchange_h, 32);
-            auto mac_c2s_v = derive_ssh_key(mpint_k.data(), exchange_h, 'E', exchange_h, 32);
-            auto mac_s2c_v = derive_ssh_key(mpint_k.data(), exchange_h, 'F', exchange_h, 32);
+            auto iv_c2s_v =
+                derive_ssh_key(mpint_k.data(), exchange_h, 'A', exchange_h, 16);
+            auto iv_s2c_v =
+                derive_ssh_key(mpint_k.data(), exchange_h, 'B', exchange_h, 16);
+            auto key_c2s_v =
+                derive_ssh_key(mpint_k.data(), exchange_h, 'C', exchange_h, 32);
+            auto key_s2c_v =
+                derive_ssh_key(mpint_k.data(), exchange_h, 'D', exchange_h, 32);
+            auto mac_c2s_v =
+                derive_ssh_key(mpint_k.data(), exchange_h, 'E', exchange_h, 32);
+            auto mac_s2c_v =
+                derive_ssh_key(mpint_k.data(), exchange_h, 'F', exchange_h, 32);
 
-            erim::crypto::Iv16  iv_c2s{}, iv_s2c{};
+            erim::crypto::Iv16 iv_c2s{}, iv_s2c{};
             erim::crypto::Key32 key_c2s{}, key_s2c{}, mac_c2s{}, mac_s2c{};
             std::memcpy(iv_c2s.data(), iv_c2s_v.data(), 16);
             std::memcpy(iv_s2c.data(), iv_s2c_v.data(), 16);
@@ -1046,11 +1170,11 @@ namespace erim::server
             ssh.enable_c2s(key_c2s, iv_c2s, mac_c2s);
 
             // Main SSH session loop (auth -> channel -> sftp)
-            bool        authed         = false;
-            bool        channel_open   = false;
-            bool        sftp_active    = false;
-            uint32_t    client_chan_id = 0;
-            uint32_t    rx_consumed    = 0;
+            bool authed             = false;
+            bool channel_open       = false;
+            bool sftp_active        = false;
+            uint32_t client_chan_id = 0;
+            uint32_t rx_consumed    = 0;
             erim::vfs::ChrootVfs session_vfs(cfg.root_dir, false);
             SftpSession sftp(session_vfs);
 
@@ -1062,14 +1186,15 @@ namespace erim::server
                 }
             }
 
-            auto send_channel_data = [&](std::span<const uint8_t> data) -> bool {
+            auto send_channel_data =
+                [&](std::span<const uint8_t> data) -> bool {
                 size_t off = 0;
                 while (off < data.size()) {
                     size_t chunk = std::min<size_t>(32000u, data.size() - off);
                     ByteWriter cw;
                     cw.put_u8(SSH_MSG_CHANNEL_DATA);
                     cw.put_u32(client_chan_id);
-                    cw.put_u32(static_cast<uint32_t>(chunk));
+                    cw.put_u32((uint32_t)(chunk));
                     cw.put_raw(data.data() + off, chunk);
                     if (!ssh.send_packet(cw.data())) return false;
                     off += chunk;
@@ -1082,7 +1207,8 @@ namespace erim::server
                 uint8_t msg = pkt[0];
 
                 if (msg == SSH_MSG_DISCONNECT) break;
-                if (msg == SSH_MSG_IGNORE || msg == SSH_MSG_DEBUG || msg == SSH_MSG_EXT_INFO) {
+                if (msg == SSH_MSG_IGNORE || msg == SSH_MSG_DEBUG
+                    || msg == SSH_MSG_EXT_INFO) {
                     continue;
                 }
 
@@ -1101,62 +1227,82 @@ namespace erim::server
 
                 if (msg == SSH_MSG_USERAUTH_REQUEST) {
                     std::string user, svc, method;
-                    if (!r.get_str(user) || !r.get_str(svc) || !r.get_str(method)) break;
+                    if (!r.get_str(user) || !r.get_str(svc)
+                        || !r.get_str(method))
+                        break;
 
                     erim::auth::AuthResult auth{};
                     if (method == "none") {
-                        auto res = erim::auth::authenticate_none(cfg.users, user);
+                        auto res =
+                            erim::auth::authenticate_none(cfg.users, user);
                         if (res.authenticated
-                            && (res.matched_label != "anonymous" || !has_wildcard_pass)) {
+                            && (res.matched_label != "anonymous"
+                                || !has_wildcard_pass)) {
                             auth = res;
                         }
                     }
                     else if (method == "password") {
-                        uint8_t     change = 0;
+                        uint8_t change = 0;
                         std::string pass;
                         if (r.get_u8(change) && r.get_str(pass)) {
-                            auth = erim::auth::authenticate_password(cfg.users, user, pass);
+                            auth = erim::auth::authenticate_password(
+                                cfg.users, user, pass
+                            );
                             erim::crypto::secure_wipe(pass);
                         }
                     }
                     else if (method == "publickey") {
-                        uint8_t              has_sig = 0;
-                        std::string          alg;
+                        uint8_t has_sig = 0;
+                        std::string alg;
                         std::vector<uint8_t> pub_blob;
-                        if (r.get_u8(has_sig) && r.get_str(alg) && r.get_bytes(pub_blob)
-                            && alg == "ssh-ed25519") {
-                            ByteReader           pbr(pub_blob.data(), pub_blob.size());
-                            std::string          kt;
+                        if (r.get_u8(has_sig) && r.get_str(alg)
+                            && r.get_bytes(pub_blob) && alg == "ssh-ed25519") {
+                            ByteReader pbr(pub_blob.data(), pub_blob.size());
+                            std::string kt;
                             std::vector<uint8_t> kbytes;
-                            bool                 perm_w = false;
+                            bool perm_w = false;
                             if (pbr.get_str(kt) && kt == "ssh-ed25519"
                                 && pbr.get_bytes(kbytes) && kbytes.size() == 32
-                                && resolve_pubkey_permission(cfg.users, user, perm_w)) {
+                                && resolve_pubkey_permission(
+                                    cfg.users, user, perm_w
+                                )) {
                                 erim::crypto::Key32 client_pub{};
-                                std::memcpy(client_pub.data(), kbytes.data(), 32);
-                                auto authorized = load_authorized_ed25519_keys();
+                                std::memcpy(
+                                    client_pub.data(), kbytes.data(), 32
+                                );
+                                auto authorized =
+                                    load_authorized_ed25519_keys();
                                 if (is_key_authorized(authorized, client_pub)) {
                                     if (has_sig == 0) {
                                         ByteWriter pkok;
                                         pkok.put_u8(SSH_MSG_USERAUTH_PK_OK);
                                         pkok.put_str(alg);
                                         pkok.put_bytes(pub_blob);
-                                        if (!ssh.send_packet(pkok.data())) break;
+                                        if (!ssh.send_packet(pkok.data()))
+                                            break;
                                         continue;
                                     }
                                     std::vector<uint8_t> sig_blob;
                                     if (r.get_bytes(sig_blob)) {
-                                        ByteReader           sbr(sig_blob.data(), sig_blob.size());
-                                        std::string          st;
+                                        ByteReader sbr(
+                                            sig_blob.data(), sig_blob.size()
+                                        );
+                                        std::string st;
                                         std::vector<uint8_t> sbytes;
-                                        if (sbr.get_str(st) && st == "ssh-ed25519"
-                                            && sbr.get_bytes(sbytes) && sbytes.size() == 64) {
+                                        if (sbr.get_str(st)
+                                            && st == "ssh-ed25519"
+                                            && sbr.get_bytes(sbytes)
+                                            && sbytes.size() == 64) {
                                             erim::crypto::Sig64 sig64{};
-                                            std::memcpy(sig64.data(), sbytes.data(), 64);
+                                            std::memcpy(
+                                                sig64.data(), sbytes.data(), 64
+                                            );
 
                                             ByteWriter signed_data;
                                             signed_data.put_bytes(exchange_h);
-                                            signed_data.put_u8(SSH_MSG_USERAUTH_REQUEST);
+                                            signed_data.put_u8(
+                                                SSH_MSG_USERAUTH_REQUEST
+                                            );
                                             signed_data.put_str(user);
                                             signed_data.put_str(svc);
                                             signed_data.put_str("publickey");
@@ -1165,11 +1311,13 @@ namespace erim::server
                                             signed_data.put_bytes(pub_blob);
 
                                             if (erim::crypto::ed25519_verify(
-                                                    client_pub, signed_data.data(), sig64
+                                                    client_pub,
+                                                    signed_data.data(), sig64
                                                 )) {
                                                 auth.authenticated = true;
                                                 auth.allow_write   = perm_w;
-                                                auth.matched_label = user + "[ed25519]";
+                                                auth.matched_label =
+                                                    user + "[ed25519]";
                                             }
                                         }
                                     }
@@ -1180,7 +1328,9 @@ namespace erim::server
 
                     if (auth.authenticated) {
                         authed      = true;
-                        session_vfs = erim::vfs::ChrootVfs(cfg.root_dir, auth.allow_write);
+                        session_vfs = erim::vfs::ChrootVfs(
+                            cfg.root_dir, auth.allow_write
+                        );
                         erim::logs::append_event(
                             "SFTP", cfg.port, peer_ip,
                             "LOGIN OK user=" + auth.matched_label
@@ -1192,7 +1342,8 @@ namespace erim::server
                     else {
                         if (method == "password") {
                             erim::logs::append_event(
-                                "SFTP", cfg.port, peer_ip, "LOGIN FAIL user=" + user
+                                "SFTP", cfg.port, peer_ip,
+                                "LOGIN FAIL user=" + user
                             );
                         }
                         ByteWriter fail;
@@ -1208,7 +1359,7 @@ namespace erim::server
 
                 if (msg == SSH_MSG_GLOBAL_REQUEST) {
                     std::string req;
-                    uint8_t     want_reply = 0;
+                    uint8_t want_reply = 0;
                     if (r.get_str(req) && r.get_u8(want_reply) && want_reply) {
                         uint8_t rf[1] = {SSH_MSG_REQUEST_FAILURE};
                         ssh.send_packet(rf);
@@ -1218,7 +1369,7 @@ namespace erim::server
 
                 if (msg == SSH_MSG_CHANNEL_OPEN) {
                     std::string ctype;
-                    uint32_t    sender_ch = 0, init_win = 0, max_pkt = 0;
+                    uint32_t sender_ch = 0, init_win = 0, max_pkt = 0;
                     if (!r.get_str(ctype) || !r.get_u32(sender_ch)
                         || !r.get_u32(init_win) || !r.get_u32(max_pkt)) {
                         break;
@@ -1239,10 +1390,11 @@ namespace erim::server
                 if (!channel_open) continue;
 
                 if (msg == SSH_MSG_CHANNEL_REQUEST) {
-                    uint32_t    rec_ch     = 0;
+                    uint32_t rec_ch = 0;
                     std::string req_type;
-                    uint8_t     want_reply = 0;
-                    if (!r.get_u32(rec_ch) || !r.get_str(req_type) || !r.get_u8(want_reply)) {
+                    uint8_t want_reply = 0;
+                    if (!r.get_u32(rec_ch) || !r.get_str(req_type)
+                        || !r.get_u8(want_reply)) {
                         break;
                     }
                     bool accepted = false;
@@ -1255,7 +1407,10 @@ namespace erim::server
                     }
                     if (want_reply) {
                         ByteWriter resp;
-                        resp.put_u8(accepted ? SSH_MSG_CHANNEL_SUCCESS : SSH_MSG_CHANNEL_FAILURE);
+                        resp.put_u8(
+                            accepted ? SSH_MSG_CHANNEL_SUCCESS
+                                     : SSH_MSG_CHANNEL_FAILURE
+                        );
                         resp.put_u32(client_chan_id);
                         if (!ssh.send_packet(resp.data())) break;
                     }
@@ -1267,11 +1422,11 @@ namespace erim::server
                 }
 
                 if (msg == SSH_MSG_CHANNEL_DATA && sftp_active) {
-                    uint32_t             rec_ch = 0;
+                    uint32_t rec_ch = 0;
                     std::vector<uint8_t> data;
                     if (!r.get_u32(rec_ch) || !r.get_bytes(data)) break;
 
-                    rx_consumed += static_cast<uint32_t>(data.size());
+                    rx_consumed += (uint32_t)(data.size());
                     if (rx_consumed >= 512u * 1024u) {
                         ByteWriter adj;
                         adj.put_u8(SSH_MSG_CHANNEL_WINDOW_ADJUST);
@@ -1286,7 +1441,8 @@ namespace erim::server
                     continue;
                 }
 
-                if (msg == SSH_MSG_CHANNEL_EOF || msg == SSH_MSG_CHANNEL_CLOSE) {
+                if (msg == SSH_MSG_CHANNEL_EOF
+                    || msg == SSH_MSG_CHANNEL_CLOSE) {
                     ByteWriter cl;
                     cl.put_u8(SSH_MSG_CHANNEL_CLOSE);
                     cl.put_u32(client_chan_id);
@@ -1302,7 +1458,7 @@ namespace erim::server
 
             erim::net::close_socket(cfd);
         }
-    } // namespace
+    }  // namespace
 
     int run_sftp_server(
         const ServerConfig& cfg,
@@ -1314,13 +1470,15 @@ namespace erim::server
         }
 
         erim::net::NetGuard net_guard;
-        HostKeyPair         host_key = load_or_create_host_key();
+        HostKeyPair host_key = load_or_create_host_key();
 
         erim::net::SocketHandle listen_fd =
             erim::net::create_listen_socket(cfg.bind_host, cfg.port, 64);
         if (listen_fd == erim::net::kInvalidSocket) {
             if (on_ready) {
-                on_ready(false, "Failed to bind port " + std::to_string(cfg.port));
+                on_ready(
+                    false, "Failed to bind port " + std::to_string(cfg.port)
+                );
             }
             return 1;
         }
@@ -1330,15 +1488,17 @@ namespace erim::server
         using CfgPtr = decltype(&cfg);
         using KeyT   = decltype(host_key);
         struct SftpClientJob {
-            erim::net::SocketHandle                 cfd;
-            std::string                             peer_ip;
-            CfgPtr                                  cfg;
-            KeyT                                    host_key;
+            erim::net::SocketHandle cfd;
+            std::string peer_ip;
+            CfgPtr cfg;
+            KeyT host_key;
             erim::pool::Ticket::Routine<3, 1, 0> run_routine{};
 
             static erim::pool::jump<0> run_thunk(void* ctx) noexcept {
                 auto* job = (SftpClientJob*)ctx;
-                handle_sftp_client(job->cfd, job->peer_ip, *job->cfg, job->host_key);
+                handle_sftp_client(
+                    job->cfd, job->peer_ip, *job->cfg, job->host_key
+                );
                 delete job;
                 return erim::pool::jump<0>::Success;
             }
@@ -1346,30 +1506,33 @@ namespace erim::server
 
         erim::snapshot::register_device_service();
         while (!erim::proc::is_stop_requested()) {
-            std::string             peer_ip;
-            erim::net::SocketHandle cfd = erim::net::accept_with_timeout(listen_fd, 250, &peer_ip);
+            std::string peer_ip;
+            erim::net::SocketHandle cfd =
+                erim::net::accept_with_timeout(listen_fd, 250, &peer_ip);
             if (cfd == erim::net::kInvalidSocket) continue;
 
-            auto* job = new (std::nothrow) SftpClientJob{
-                cfd, std::move(peer_ip), &cfg, host_key, {}
-            };
+            auto* job = new (std::nothrow)
+                SftpClientJob{cfd, std::move(peer_ip), &cfg, host_key, {}};
             if (!job) {
                 erim::net::close_socket(cfd);
                 continue;
             }
-            erim::pool::pool(erim::pool::PoolNumber::COMMUNICATION_MANAGERS).add_threads(1u);
+            erim::pool::pool(erim::pool::PoolNumber::COMMUNICATION_MANAGERS)
+                .add_threads(1u);
             job->run_routine[0]           = erim::pool::Ticket{};
             job->run_routine[0].value.ptr = (void*)job;
             job->run_routine[1]           = erim::pool::Ticket{
-                .head  = erim::pool::Ticket::Head::make(
+                          .head = erim::pool::Ticket::Head::make(
                     erim::pool::ServiceId::DeviceCall, 0u,
                     erim::pool::PoolNumber::COMMUNICATION_MANAGERS
                 ),
-                .idx   = 1u,
-                .value = {.ptr = (void*)&SftpClientJob::run_thunk}
+                          .idx   = 1u,
+                          .value = {.ptr = (void*)&SftpClientJob::run_thunk}
             };
             job->run_routine[2] = erim::pool::Ticket{};
-            job->run_routine.store(erim::pool::PoolNumber::COMMUNICATION_MANAGERS);
+            job->run_routine.store(
+                erim::pool::PoolNumber::COMMUNICATION_MANAGERS
+            );
         }
 
         erim::net::close_socket(listen_fd);

@@ -7,16 +7,12 @@
 
 namespace erim::net
 {
-    NetGuard::NetGuard() {
-        std::signal(SIGPIPE, SIG_IGN);
-    }
+    NetGuard::NetGuard() { std::signal(SIGPIPE, SIG_IGN); }
 
     NetGuard::~NetGuard() = default;
 
     SocketHandle create_listen_socket(
-        std::string_view bind_host,
-        uint16_t port,
-        int backlog
+        std::string_view bind_host, uint16_t port, int backlog
     ) {
         SocketHandle fd = ::socket(AF_INET, SOCK_STREAM, 0);
         if (fd == kInvalidSocket) return kInvalidSocket;
@@ -38,7 +34,7 @@ namespace erim::net
             }
         }
 
-        if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+        if (::bind(fd, (sockaddr*)(&addr), sizeof(addr)) < 0) {
             close_socket(fd);
             return kInvalidSocket;
         }
@@ -51,9 +47,7 @@ namespace erim::net
     }
 
     SocketHandle accept_with_timeout(
-        SocketHandle listen_fd,
-        int timeout_ms,
-        std::string* peer_ip
+        SocketHandle listen_fd, int timeout_ms, std::string* peer_ip
     ) {
         fd_set rfds;
         FD_ZERO(&rfds);
@@ -68,9 +62,8 @@ namespace erim::net
 
         sockaddr_in client_addr{};
         socklen_t client_len = sizeof(client_addr);
-        SocketHandle cfd = ::accept(
-            listen_fd, reinterpret_cast<sockaddr*>(&client_addr), &client_len
-        );
+        SocketHandle cfd =
+            ::accept(listen_fd, (sockaddr*)(&client_addr), &client_len);
         if (cfd == kInvalidSocket) return kInvalidSocket;
 
         if (peer_ip) {
@@ -81,11 +74,8 @@ namespace erim::net
         return cfd;
     }
 
-    SocketHandle connect_tcp(
-        std::string_view host,
-        uint16_t port,
-        int timeout_ms
-    ) {
+    SocketHandle
+    connect_tcp(std::string_view host, uint16_t port, int timeout_ms) {
         SocketHandle fd = ::socket(AF_INET, SOCK_STREAM, 0);
         if (fd == kInvalidSocket) return kInvalidSocket;
 
@@ -100,7 +90,7 @@ namespace erim::net
             return kInvalidSocket;
         }
 
-        if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+        if (::connect(fd, (sockaddr*)(&addr), sizeof(addr)) < 0) {
             close_socket(fd);
             return kInvalidSocket;
         }
@@ -117,28 +107,28 @@ namespace erim::net
     }
 
     bool send_all(SocketHandle fd, const void* data, size_t len) {
-        const auto* ptr = static_cast<const char*>(data);
+        const auto* ptr = (const char*)(data);
         size_t sent     = 0;
         while (sent < len) {
             ssize_t n = ::send(fd, ptr + sent, len - sent, 0);
             if (n <= 0) return false;
-            sent += static_cast<size_t>(n);
+            sent += (size_t)(n);
         }
         return true;
     }
 
     int64_t recv_some(SocketHandle fd, void* buf, size_t len) {
         ssize_t n = ::recv(fd, buf, len, 0);
-        return static_cast<int64_t>(n);
+        return (int64_t)(n);
     }
 
     bool recv_exact(SocketHandle fd, void* buf, size_t len) {
-        auto* ptr    = static_cast<uint8_t*>(buf);
+        auto* ptr    = (uint8_t*)(buf);
         size_t total = 0;
         while (total < len) {
             int64_t n = recv_some(fd, ptr + total, len - total);
             if (n <= 0) return false;
-            total += static_cast<size_t>(n);
+            total += (size_t)(n);
         }
         return true;
     }
@@ -152,7 +142,7 @@ namespace erim::net
     uint16_t get_socket_port(SocketHandle fd) {
         sockaddr_in addr{};
         socklen_t len = sizeof(addr);
-        if (::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) == 0) {
+        if (::getsockname(fd, (sockaddr*)(&addr), &len) == 0) {
             return ntohs(addr.sin_port);
         }
         return 0;
@@ -161,7 +151,7 @@ namespace erim::net
     std::string get_socket_local_ip(SocketHandle fd) {
         sockaddr_in addr{};
         socklen_t len = sizeof(addr);
-        if (::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) == 0) {
+        if (::getsockname(fd, (sockaddr*)(&addr), &len) == 0) {
             char buf[INET_ADDRSTRLEN]{};
             if (::inet_ntop(AF_INET, &addr.sin_addr, buf, sizeof(buf))) {
                 return buf;
@@ -180,7 +170,7 @@ namespace erim::net
         ::inet_pton(AF_INET, "8.8.8.8", &remote.sin_addr);
 
         std::string ip = "127.0.0.1";
-        if (::connect(s, reinterpret_cast<sockaddr*>(&remote), sizeof(remote)) == 0) {
+        if (::connect(s, (sockaddr*)(&remote), sizeof(remote)) == 0) {
             ip = get_socket_local_ip(s);
         }
         close_socket(s);

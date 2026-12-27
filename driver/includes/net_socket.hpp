@@ -6,15 +6,15 @@
 #include <string_view>
 
 #if defined(_WIN32)
-#include "net_socket.win.hpp"
+#    include "net_socket.win.hpp"
 #else
-#include "net_socket.unix.hpp"
+#    include "net_socket.unix.hpp"
 #endif
 
 namespace erim::net
 {
     class NetGuard final {
-    public:
+       public:
         NetGuard();
         ~NetGuard();
         NetGuard(const NetGuard&)            = delete;
@@ -22,22 +22,15 @@ namespace erim::net
     };
 
     SocketHandle create_listen_socket(
-        std::string_view bind_host,
-        uint16_t port,
-        int backlog = 64
+        std::string_view bind_host, uint16_t port, int backlog = 64
     );
 
     SocketHandle accept_with_timeout(
-        SocketHandle listen_fd,
-        int timeout_ms,
-        std::string* peer_ip = nullptr
+        SocketHandle listen_fd, int timeout_ms, std::string* peer_ip = nullptr
     );
 
-    SocketHandle connect_tcp(
-        std::string_view host,
-        uint16_t port,
-        int timeout_ms = 5000
-    );
+    SocketHandle
+    connect_tcp(std::string_view host, uint16_t port, int timeout_ms = 5000);
 
     bool set_socket_timeout(SocketHandle fd, int timeout_ms);
     bool send_all(SocketHandle fd, const void* data, size_t len);

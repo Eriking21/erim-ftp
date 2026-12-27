@@ -7,15 +7,15 @@
 #include <vector>
 
 #if defined(_WIN32)
-#include "process_mgr.win.hpp"
+#    include "process_mgr.win.hpp"
 #else
-#include "process_mgr.unix.hpp"
+#    include "process_mgr.unix.hpp"
 #endif
 
 namespace erim::proc
 {
     struct SpawnDaemonResult {
-        uint64_t    pid{0};
+        uint64_t pid{0};
         std::string ready_response;
         std::string spawn_error;
     };

@@ -8,15 +8,15 @@
 #include "net_socket.hpp"
 
 #if defined(_WIN32)
-#include "tls_transport.win.hpp"
+#    include "tls_transport.win.hpp"
 #else
-#include "tls_transport.unix.hpp"
+#    include "tls_transport.unix.hpp"
 #endif
 
 namespace erim::tls
 {
     class TlsServerContext final {
-    public:
+       public:
         TlsServerContext();
         ~TlsServerContext();
 
@@ -28,12 +28,12 @@ namespace erim::tls
 
         [[nodiscard]] TlsNativeContext* native_handle() noexcept;
 
-    private:
+       private:
         std::unique_ptr<TlsNativeContext> m_ctx;
     };
 
     class TlsConnection final {
-    public:
+       public:
         TlsConnection(TlsServerContext& ctx, erim::net::SocketHandle sock);
         ~TlsConnection();
 
@@ -45,7 +45,7 @@ namespace erim::tls
         int64_t recv_some(void* buf, size_t len);
         void shutdown();
 
-    private:
+       private:
         std::unique_ptr<TlsNativeConn> m_conn;
     };
 }
