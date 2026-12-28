@@ -238,7 +238,17 @@ namespace erim::ftp_driver
                 m_status_snap    = s.status;
                 m_err_code_snap  = s.err_code;
                 m_cwd_snap       = s.cwd;
+                m_server_snap    = s.server;
                 connected        = s.connected;
+                if (m_server_snap && has_owner_key) {
+                    erim::ftp_io::submit_snap_u64(
+                        owner_key,
+                        m_server_snap,
+                        static_cast<uint64_t>(
+                            reinterpret_cast<uintptr_t>(&m_cfg.server)
+                        )
+                    );
+                }
             }
 
             void connect() {
@@ -399,6 +409,7 @@ namespace erim::ftp_driver
             Snap* m_status_snap{nullptr};
             Snap* m_err_code_snap{nullptr};
             Snap* m_cwd_snap{nullptr};
+            Snap* m_server_snap{nullptr};
             std::atomic<uint32_t> m_worker_active{0u};
             std::atomic<State> m_state{State::Stopped};
             State m_published_state{State::Stopped};

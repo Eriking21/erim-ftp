@@ -18,6 +18,7 @@ namespace erim::ftp
         {"total_bytes", erim::snapshot::TypeCode::VAR_U64()},
         {"cwd", erim::snapshot::TypeCode::VEC_UTF8()},
         {"last_file", erim::snapshot::TypeCode::VEC_UTF8()},
+        {"server", erim::snapshot::TypeCode::VAR_U64()},
     };
 
     struct FtpSnaps {
@@ -31,6 +32,7 @@ namespace erim::ftp
         erim::snapshot::Snap* const total_bytes;
         erim::snapshot::Snap* const cwd;
         erim::snapshot::Snap* const last_file;
+        erim::snapshot::Snap* const server;
     };
 
     struct FtpStatusReq {
