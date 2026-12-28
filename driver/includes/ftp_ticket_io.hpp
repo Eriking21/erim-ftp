@@ -488,6 +488,48 @@ namespace erim::ftp_io
             .deliver();
     }
 
+    inline void submit_snap_u32(
+        uint8_t* owner_key, const erim::snapshot::Snap* snap, uint32_t v
+    ) noexcept {
+        if (!owner_key || !snap) return;
+        ensure_snapshot_pool();
+        (void)erim::Routine<erim::pool::SNAPSHOT_POOL>()
+            .service<
+                erim::pool::ServiceId::Snapshot,
+                erim::pool::SnapTask::SnapWrite>(
+                erim::snapshot::SnapWriteReq{
+                    snap,
+                    nullptr,
+                    erim::pool::Unified_t::from_u32(v),
+                    owner_key,
+                    nullptr,
+                    nullptr
+                }
+            )
+            .deliver();
+    }
+
+    inline void submit_snap_u64(
+        uint8_t* owner_key, const erim::snapshot::Snap* snap, uint64_t v
+    ) noexcept {
+        if (!owner_key || !snap) return;
+        ensure_snapshot_pool();
+        (void)erim::Routine<erim::pool::SNAPSHOT_POOL>()
+            .service<
+                erim::pool::ServiceId::Snapshot,
+                erim::pool::SnapTask::SnapWrite>(
+                erim::snapshot::SnapWriteReq{
+                    snap,
+                    nullptr,
+                    erim::pool::Unified_t::from_u64(v),
+                    owner_key,
+                    nullptr,
+                    nullptr
+                }
+            )
+            .deliver();
+    }
+
     inline void submit_snap_utf8(
         uint8_t* owner_key,
         const erim::snapshot::Snap* snap,

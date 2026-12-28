@@ -21,6 +21,11 @@ namespace erim::server
 {
     namespace
     {
+        inline std::string path_to_utf8(const std::filesystem::path& p) {
+            auto u8 = p.u8string();
+            return std::string((const char*)u8.data(), u8.size());
+        }
+
         // SSH Message Numbers (RFC 4253 / 4252 / 4254)
         constexpr uint8_t SSH_MSG_DISCONNECT                = 1;
         constexpr uint8_t SSH_MSG_IGNORE                    = 2;
@@ -745,7 +750,7 @@ namespace erim::server
                             req_id, SSH_FX_PERMISSION_DENIED, "Invalid path"
                         );
 
-                    const std::string hp_s = hp->string();
+                    const std::string hp_s = path_to_utf8(*hp);
                     erim::snapshot::FsStat st{};
                     const bool exists =
                         erim::ftp_io::file_stat(hp_s.c_str(), &st) && st.exists;
@@ -886,7 +891,7 @@ namespace erim::server
                     auto hp =
                         m_vfs.resolve_host(m_vfs.normalize_virtual("/", p));
                     erim::snapshot::FsStat st{};
-                    const std::string hp_s = hp ? hp->string() : std::string{};
+                    const std::string hp_s = hp ? path_to_utf8(*hp) : std::string{};
                     if (hp && erim::ftp_io::file_stat(hp_s.c_str(), &st)
                         && st.is_regular
                         && erim::ftp_io::file_remove(hp_s.c_str())) {
@@ -908,7 +913,7 @@ namespace erim::server
                         );
                     auto hp =
                         m_vfs.resolve_host(m_vfs.normalize_virtual("/", p));
-                    const std::string hp_s = hp ? hp->string() : std::string{};
+                    const std::string hp_s = hp ? path_to_utf8(*hp) : std::string{};
                     if (hp && erim::ftp_io::file_mkdir(hp_s.c_str(), false)) {
                         return make_status(req_id, SSH_FX_OK, "OK");
                     }
@@ -929,7 +934,7 @@ namespace erim::server
                     std::string vt = m_vfs.normalize_virtual("/", p);
                     auto hp        = m_vfs.resolve_host(vt);
                     erim::snapshot::FsStat st{};
-                    const std::string hp_s = hp ? hp->string() : std::string{};
+                    const std::string hp_s = hp ? path_to_utf8(*hp) : std::string{};
                     if (vt != "/" && hp
                         && erim::ftp_io::file_stat(hp_s.c_str(), &st)
                         && st.is_dir
