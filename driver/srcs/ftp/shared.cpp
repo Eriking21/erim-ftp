@@ -26,7 +26,9 @@ namespace erim::ftp_driver
     namespace
     {
         using erim::ftp::FtpLib;
+        using erim::ftp::FtpSnaps;
         using erim::ftp::FtpStatusReq;
+        using erim::ftp::kFtpDeviceSnaps;
         using erim::pool::DeviceTask;
         using erim::pool::PoolId;
         using erim::pool::PoolKind;
@@ -222,30 +224,6 @@ namespace erim::ftp_driver
             return true;
         }
 
-        static constexpr erim::snapshot::SnapDesc kFtpDescs[] = {
-            {"connected", erim::snapshot::TypeCode::VAR_BOOL()},
-            {"status", erim::snapshot::TypeCode::VAR_U32()},
-            {"pending", erim::snapshot::TypeCode::VAR_U32()},
-            {"err_code", erim::snapshot::TypeCode::VAR_U32()},
-            {"active_clients", erim::snapshot::TypeCode::VAR_U32()},
-            {"bytes_done", erim::snapshot::TypeCode::VAR_U64()},
-            {"total_bytes", erim::snapshot::TypeCode::VAR_U64()},
-            {"cwd", erim::snapshot::TypeCode::VEC_UTF8()},
-            {"last_file", erim::snapshot::TypeCode::VEC_UTF8()},
-        };
-
-        struct FtpSnaps {
-            Snap* const connected;
-            Snap* const status;
-            Snap* const pending;
-            Snap* const err_code;
-            Snap* const active_clients;
-            Snap* const bytes_done;
-            Snap* const total_bytes;
-            Snap* const cwd;
-            Snap* const last_file;
-        };
-
         class FtpVirtualDevice final : public VirtualDevice {
            public:
             FtpVirtualDevice(FtpDriverConfig cfg, std::string url)
@@ -255,58 +233,15 @@ namespace erim::ftp_driver
 
             ~FtpVirtualDevice() noexcept { disconnect(); }
 
-            void resolve_snaps() noexcept {
-                if (m_snaps_resolved || m_url.empty()) return;
-                erim::ftp_io::ensure_snapshot_pool();
-                int32_t ok = 0;
-                std::atomic<uint32_t> done{0u};
-                const bool sent =
-                    erim::Routine<erim::pool::SNAPSHOT_POOL>()
-                        .service<
-                            ServiceId::Snapshot,
-                            erim::pool::SnapTask::SnapResolveDescsPrefixed>(
-                            erim::snapshot::SnapResolveDescsPrefixedReq{
-                                m_url.c_str(),
-                                kFtpDescs,
-                                raw,
-                                (uint32_t)std::size(kFtpDescs),
-                                device_uid,
-                                &ok,
-                                &done
-                            }
-                        )
-                        .deliver();
-                if (sent) erim::ftp_io::wait_u32_zero(done);
-                if (sent && ok > 0) {
-                    m_snaps_resolved = true;
-                    connected        = snaps.connected;
-                    if (snaps.cwd) {
-                        auto saved_cwd =
-                            snaps.cwd->pull<erim::pool::TrivialVarlen<char>>();
-                        if (saved_cwd.ptr && saved_cwd.count() > 0u) {
-                            m_cfg.server.root_dir = std::filesystem::path(
-                                std::string_view(
-                                    saved_cwd.ptr, saved_cwd.count()
-                                )
-                            );
-                        }
-                        else if (has_owner_key) {
-                            auto u8 = m_cfg.server.root_dir.u8string();
-                            erim::ftp_io::submit_snap_utf8(
-                                owner_key,
-                                snaps.cwd,
-                                std::string_view(
-                                    (const char*)u8.data(), u8.size()
-                                )
-                            );
-                        }
-                        if (saved_cwd.ptr) saved_cwd.unsubscribe();
-                    }
-                }
+            void bind_snaps(const FtpSnaps& s) noexcept {
+                m_connected_snap = s.connected;
+                m_status_snap    = s.status;
+                m_err_code_snap  = s.err_code;
+                m_cwd_snap       = s.cwd;
+                connected        = s.connected;
             }
 
             void connect() {
-                resolve_snaps();
                 if (m_worker_active.load(std::memory_order_acquire) != 0u)
                     return;
 
@@ -376,14 +311,14 @@ namespace erim::ftp_driver
                 if (m_worker_active.load(std::memory_order_acquire) != 0u)
                     erim::proc::request_local_stop();
                 if (has_owner_key) {
-                    if (snaps.connected) {
+                    if (m_connected_snap) {
                         erim::ftp_io::submit_snap_bool(
-                            owner_key, snaps.connected, false
+                            owner_key, m_connected_snap, false
                         );
                     }
-                    if (snaps.status) {
+                    if (m_status_snap) {
                         erim::ftp_io::submit_snap_u32(
-                            owner_key, snaps.status, (uint32_t)State::Stopped
+                            owner_key, m_status_snap, (uint32_t)State::Stopped
                         );
                     }
                 }
@@ -396,26 +331,25 @@ namespace erim::ftp_driver
             void push(SubEntry*, Unified_t) {}
 
             void sync() {
-                resolve_snaps();
                 const State st = m_state.load(std::memory_order_acquire);
                 if (st == m_published_state) return;
                 m_published_state = st;
 
                 if (has_owner_key) {
-                    if (snaps.connected) {
+                    if (m_connected_snap) {
                         erim::ftp_io::submit_snap_bool(
-                            owner_key, snaps.connected, st == State::Listening
+                            owner_key, m_connected_snap, st == State::Listening
                         );
                     }
-                    if (snaps.status) {
+                    if (m_status_snap) {
                         erim::ftp_io::submit_snap_u32(
-                            owner_key, snaps.status, (uint32_t)st
+                            owner_key, m_status_snap, (uint32_t)st
                         );
                     }
-                    if (snaps.err_code) {
+                    if (m_err_code_snap) {
                         erim::ftp_io::submit_snap_u32(
                             owner_key,
-                            snaps.err_code,
+                            m_err_code_snap,
                             st == State::Error ? 1u : 0u
                         );
                     }
@@ -461,11 +395,10 @@ namespace erim::ftp_driver
 
             FtpDriverConfig m_cfg;
             std::string m_url;
-            bool m_snaps_resolved{false};
-            union {
-                Snap* raw[std::size(kFtpDescs)]{};
-                FtpSnaps snaps;
-            };
+            Snap* m_connected_snap{nullptr};
+            Snap* m_status_snap{nullptr};
+            Snap* m_err_code_snap{nullptr};
+            Snap* m_cwd_snap{nullptr};
             std::atomic<uint32_t> m_worker_active{0u};
             std::atomic<State> m_state{State::Stopped};
             State m_published_state{State::Stopped};
@@ -509,13 +442,55 @@ namespace erim::ftp_driver
             }
         };
 
-        step_jump<void> op_run_job(VirtualDevice* raw) noexcept {
+        FtpVirtualDevice* dev_from_snaps(const FtpSnaps& snaps) noexcept {
+            if (!snaps.dev) return nullptr;
+            return reinterpret_cast<FtpVirtualDevice*>(
+                snaps.dev->pull<uint64_t>()
+            );
+        }
+
+        uint32_t ftp_start(FtpSnaps& snaps, Ticket* /*tk*/) noexcept {
+            auto* dev = dev_from_snaps(snaps);
+            if (!dev) return 0u;
+            dev->bind_snaps(snaps);
+            dev->connect();
+            return 1u;
+        }
+
+        uint32_t ftp_stop(FtpSnaps& snaps, Ticket* /*tk*/) noexcept {
+            auto* dev = dev_from_snaps(snaps);
+            if (!dev) return 0u;
+            dev->bind_snaps(snaps);
+            dev->disconnect();
+            return 1u;
+        }
+
+        uint32_t ftp_status(FtpSnaps& snaps, Ticket* tk) noexcept {
+            auto* dev = dev_from_snaps(snaps);
+            if (!dev || !tk) return 0u;
+            dev->bind_snaps(snaps);
+            const auto* req =
+                static_cast<const FtpStatusReq*>(tk->value.ptr);
+            if (!req) return 0u;
+            dev->op_status(*req);
+            return 1u;
+        }
+
+        uint32_t ftp_run_server(FtpSnaps& snaps, Ticket* /*tk*/) noexcept {
+            auto* dev = dev_from_snaps(snaps);
+            if (!dev) return 0u;
+            dev->bind_snaps(snaps);
+            dev->op_run_server();
+            return 1u;
+        }
+
+        uint32_t op_run_job(VirtualDevice* raw, Ticket* /*tk*/) noexcept {
             auto* box = (erim::ftp_io::FtpJobBox*)raw;
             auto fn   = box->fn;
             void* ctx = box->ctx;
             delete box;
             if (fn) fn(ctx);
-            return step_jump<void>::Success;
+            return 1u;
         }
 
         VirtualDevice* create_ftp_device(
@@ -532,7 +507,6 @@ namespace erim::ftp_driver
                 FtpVirtualDevice(std::move(cfg), std::string(raw));
             if (!dev) return nullptr;
             dev->device_uid = device_uid;
-            dev->resolve_snaps();
             return dev;
         }
 
@@ -557,11 +531,15 @@ namespace erim::ftp_driver
         constexpr const char* kProtocols[] = {"ftp", "ftps", "sftp"};
 
         constexpr erim::ErimExportEntry kExports[] = {
-            erim::make_export<"start", &FtpVirtualDevice::op_start>(),
-            erim::make_export<"stop", &FtpVirtualDevice::op_stop>(),
-            erim::make_export<"status", &FtpVirtualDevice::op_status>(),
-            erim::make_export<"run_server", &FtpVirtualDevice::op_run_server>(),
-            erim::make_export<"run_job", &op_run_job>()
+            {erim::kDeclOf<"start", void>.data,
+             erim::as_callback<&ftp_start>()},
+            {erim::kDeclOf<"stop", void>.data,
+             erim::as_callback<&ftp_stop>()},
+            {erim::kDeclOf<"status", FtpStatusReq>.data,
+             erim::as_callback<&ftp_status>()},
+            {erim::kDeclOf<"run_server", void>.data,
+             erim::as_callback<&ftp_run_server>()},
+            {kDeclRunJob.data, erim::as_callback<&op_run_job>()}
         };
 
         constexpr erim::ErimLibDesc kDesc{
