@@ -484,8 +484,10 @@ namespace erim::ftp_driver
             return 1u;
         }
 
-        uint32_t op_run_job(VirtualDevice* raw, Ticket* /*tk*/) noexcept {
-            auto* box = (erim::ftp_io::FtpJobBox*)raw;
+        uint32_t op_run_job(
+            erim::ftp_io::FtpJobBox& box_ref, Ticket* /*tk*/
+        ) noexcept {
+            auto* box = &box_ref;
             auto fn   = box->fn;
             void* ctx = box->ctx;
             delete box;
