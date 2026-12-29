@@ -545,12 +545,11 @@ namespace erim::ftp_driver
 
         uint32_t ftp_status(FtpSnaps& snaps, Ticket* tk) noexcept {
             auto* dev = dev_from_snaps(snaps);
-            if (!dev || !tk) return 0u;
+            if (!dev || !tk) return erim::pool::step_slots_v<FtpStatusReq>;
             dev->bind_snaps(snaps);
-            const auto* req = (const FtpStatusReq*)tk->value.ptr;
-            if (!req) return 0u;
-            dev->op_status(*req);
-            return 1u;
+            const auto& req = erim::pool::ticket_inline_arg<FtpStatusReq>(*tk);
+            dev->op_status(req);
+            return erim::pool::step_slots_v<FtpStatusReq>;
         }
 
         uint32_t ftp_run_server(FtpSnaps& snaps, Ticket* /*tk*/) noexcept {

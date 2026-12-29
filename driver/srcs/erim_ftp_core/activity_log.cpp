@@ -279,7 +279,8 @@ namespace erim::logs
             const uint32_t n =
                 (slot.len < sizeof(buf)) ? slot.len : (uint32_t)(sizeof(buf) - 1u);
             if (n > 0u) std::memcpy(buf, slot.text, n);
-            const uint32_t s2 = slot.seq.load(std::memory_order_acquire);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            const uint32_t s2 = slot.seq.load(std::memory_order_relaxed);
             if (s1 != s2) continue;
             all.emplace_back(buf, n);
         }

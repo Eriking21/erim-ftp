@@ -591,7 +591,10 @@ namespace erim::server
                 return w.data();
             }
 
+            static constexpr size_t kMaxOpenHandles = 64u;
+
             std::string alloc_handle(OpenHandle&& h) {
+                if (m_handles.size() >= kMaxOpenHandles) return {};
                 std::string key = "h" + std::to_string(++m_next_handle);
                 m_handles.emplace(key, std::move(h));
                 return key;
@@ -1104,7 +1107,7 @@ namespace erim::server
             }
 
             // ── SFTP Packet Loop (pauses & returns on any FILE_POOL op) ─────
-            void process_sftp_rx() noexcept {
+            void process_sftp_rx(bool* out_continue = nullptr) noexcept {
                 while (m_rx.size() >= 4u) {
                     uint32_t len = ((uint32_t)(m_rx[0]) << 24)
                                    | ((uint32_t)(m_rx[1]) << 16)
@@ -1364,10 +1367,11 @@ namespace erim::server
                         }
                         auto it = m_handles.find(hid);
                         if (it == m_handles.end() || it->second.is_dir
-                            || !it->second.file) {
+                            || !it->second.file
+                            || offset > (uint64_t)INT64_MAX) {
                             if (!send_sftp_response(make_status(
                                     req_id, SSH_FX_FAILURE,
-                                    "Invalid file handle"
+                                    "Invalid file handle or offset"
                                 ))) {
                                 delete this;
                                 return;
@@ -1432,10 +1436,11 @@ namespace erim::server
                         }
                         auto it = m_handles.find(hid);
                         if (it == m_handles.end() || it->second.is_dir
-                            || !it->second.file) {
+                            || !it->second.file
+                            || offset > (uint64_t)INT64_MAX) {
                             if (!send_sftp_response(make_status(
                                     req_id, SSH_FX_FAILURE,
-                                    "Invalid file handle"
+                                    "Invalid file handle or offset"
                                 ))) {
                                 delete this;
                                 return;
@@ -1755,6 +1760,10 @@ namespace erim::server
                     }
                 }
 
+                if (out_continue) {
+                    *out_continue = true;
+                    return;
+                }
                 resume_ssh_loop();
             }
 
@@ -2009,7 +2018,9 @@ namespace erim::server
                         }
 
                         m_rx.insert(m_rx.end(), data.begin(), data.end());
-                        process_sftp_rx();
+                        bool cont_ssh = false;
+                        process_sftp_rx(&cont_ssh);
+                        if (cont_ssh) continue;
                         return;
                     }
 

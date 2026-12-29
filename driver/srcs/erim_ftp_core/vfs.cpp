@@ -115,11 +115,16 @@ namespace erim::vfs
 
     std::optional<std::filesystem::path>
     ChrootVfs::resolve_host(std::string_view vpath) const {
+        for (char c : vpath) {
+            if (c == '\0' || c == ':') return std::nullopt;
+        }
         std::string norm                = normalize_virtual("/", vpath);
         std::filesystem::path candidate = m_root;
         if (norm.size() > 1u)
             candidate /= utf8_to_path(std::string_view(norm).substr(1u));
 
+        // Pure lexical normalization inside ftp.dll (zero CreateFile2 import;
+        // symlink enforcement belongs in FILE_POOL gateway).
         const std::filesystem::path resolved = candidate.lexically_normal();
 
         auto root_it = m_root.begin();

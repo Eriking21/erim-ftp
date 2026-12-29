@@ -456,7 +456,11 @@ namespace erim::server
 
             static void on_retr_read(void* raw) noexcept {
                 auto* self = (FtpClientSession*)raw;
-                if (self->fs_ok == 0 || self->io_got == 0u) {
+                if (self->fs_ok == 0) {
+                    self->close_transfer(true, false);
+                    return;
+                }
+                if (self->io_got == 0u) {
                     erim::logs::append_event(
                         self->proto,
                         self->cfg.port,
@@ -889,16 +893,31 @@ namespace erim::server
                         if (std::sscanf(
                                 arg.c_str(), "%d,%d,%d,%d,%d,%d", &h1, &h2,
                                 &h3, &h4, &p1, &p2
-                            )
-                            == 6) {
-                            s.close_pasv();
-                            s.active_host =
+                            ) == 6
+                            && h1 >= 0 && h1 <= 255 && h2 >= 0 && h2 <= 255
+                            && h3 >= 0 && h3 <= 255 && h4 >= 0 && h4 <= 255
+                            && p1 >= 0 && p1 <= 255 && p2 >= 0 && p2 <= 255) {
+                            const std::string port_host =
                                 std::to_string(h1) + "." + std::to_string(h2)
                                 + "." + std::to_string(h3) + "."
                                 + std::to_string(h4);
-                            s.active_port     = (uint16_t)((p1 << 8) | p2);
-                            s.has_active_port = true;
-                            ctrl.send_str("200 PORT command successful.\r\n");
+                            const uint16_t port_num =
+                                (uint16_t)((p1 << 8) | p2);
+                            if (port_num < 1024u
+                                || (!peer_ip.empty() && port_host != peer_ip)) {
+                                ctrl.send_str(
+                                    "504 PORT host/port rejected.\r\n"
+                                );
+                            }
+                            else {
+                                s.close_pasv();
+                                s.active_host     = port_host;
+                                s.active_port     = port_num;
+                                s.has_active_port = true;
+                                ctrl.send_str(
+                                    "200 PORT command successful.\r\n"
+                                );
+                            }
                         }
                         else {
                             ctrl.send_str("501 Syntax error in PORT.\r\n");
