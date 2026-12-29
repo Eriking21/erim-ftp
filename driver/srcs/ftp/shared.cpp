@@ -19,6 +19,7 @@
 #include "ftp_driver.hpp"
 #include "ftp_server.hpp"
 #include "ftp_ticket_io.hpp"
+#include "ftp_tls_bridge.hpp"
 #include "process_mgr.hpp"
 #include "sftp_server.hpp"
 
@@ -661,6 +662,18 @@ namespace erim::ftp_driver
         }
 
         constexpr auto kDeclRunJob = erim::decl_of<"run_job", void>();
+#if defined(ERIM_FTP_HAS_TLS_DRIVER)
+        constexpr auto kDeclTlsUpgrade =
+            erim::decl_of<"upgrade", erim::tls::TlsUpgradeReq>();
+        constexpr auto kDeclTlsSend =
+            erim::decl_of<"send", erim::tls::TlsSendReq>();
+        constexpr auto kDeclTlsRecv =
+            erim::decl_of<"recv", erim::tls::TlsRecvReq>();
+        constexpr auto kDeclTlsClose =
+            erim::decl_of<"close", erim::tls::TlsCloseReq>();
+        constexpr auto kDeclTlsStatus =
+            erim::decl_of<"status", erim::tls::TlsStatsReq>();
+#endif
 
         bool bind_ftp_imports(const erim::hotlib::HostResolver* r) noexcept {
             if (!r) return true;
@@ -671,6 +684,35 @@ namespace erim::ftp_driver
                     r->resolve_decl(r->ctx, "ftp", kDeclRunJob.data);
             }
             erim::ftp_io::set_driver_dispatch(g_self_cbs, g_cb_run_job);
+#if defined(ERIM_FTP_HAS_TLS_DRIVER)
+            // Optional cross-driver binding: 0 when tls.dll is not installed
+            uint8_t cb_tls_upgrade = 0u;
+            uint8_t cb_tls_send    = 0u;
+            uint8_t cb_tls_recv    = 0u;
+            uint8_t cb_tls_close   = 0u;
+            uint8_t cb_tls_status  = 0u;
+            if (r->resolve_decl) {
+                cb_tls_upgrade =
+                    r->resolve_decl(r->ctx, "tls", kDeclTlsUpgrade.data);
+                cb_tls_send =
+                    r->resolve_decl(r->ctx, "tls", kDeclTlsSend.data);
+                cb_tls_recv =
+                    r->resolve_decl(r->ctx, "tls", kDeclTlsRecv.data);
+                cb_tls_close =
+                    r->resolve_decl(r->ctx, "tls", kDeclTlsClose.data);
+                cb_tls_status =
+                    r->resolve_decl(r->ctx, "tls", kDeclTlsStatus.data);
+            }
+            erim::ftp_tls::set_ftp_tls_bindings(
+                cb_tls_upgrade,
+                cb_tls_send,
+                cb_tls_recv,
+                cb_tls_close,
+                cb_tls_status
+            );
+#else
+            erim::ftp_tls::set_ftp_tls_bindings(0u, 0u, 0u, 0u, 0u);
+#endif
             return true;
         }
 
