@@ -79,7 +79,7 @@ namespace erim::logs
             LogNode* cur{nullptr};
             std::string path_s;
             std::string payload;
-            erim::snapshot::FsStat st{};
+            erim::unified::FsStat st{};
             int32_t ok{0};
         };
 
@@ -112,8 +112,8 @@ namespace erim::logs
             ctx->ok   = 0;
             const bool sent =
                 erim::ftp_io::dispatch_file_then<
-                    erim::pool::FileTask::FileAppendAll>(
-                    erim::snapshot::FileWriteAllReq{
+                    erim::unified::FileTask::FileAppendAll>(
+                    erim::unified::FileWriteAllReq{
                         ctx->path_s.c_str(),
                         ctx->payload.data(),
                         ctx->payload.size(),
@@ -132,8 +132,8 @@ namespace erim::logs
                 ctx->ok = 0;
                 const bool sent =
                     erim::ftp_io::dispatch_file_then<
-                        erim::pool::FileTask::FileRemove>(
-                        erim::snapshot::FilePathReq{
+                        erim::unified::FileTask::FileRemove>(
+                        erim::unified::FilePathReq{
                             ctx->path_s.c_str(), &ctx->ok, nullptr
                         },
                         &on_remove_done,
@@ -155,8 +155,8 @@ namespace erim::logs
                 ctx->ok = 0;
                 const bool sent =
                     erim::ftp_io::dispatch_file_then<
-                        erim::pool::FileTask::FileWriteAtomic>(
-                        erim::snapshot::FileWriteAllReq{
+                        erim::unified::FileTask::FileWriteAtomic>(
+                        erim::unified::FileWriteAllReq{
                             ctx->path_s.c_str(), "", 0u, &ctx->ok, nullptr
                         },
                         &on_node_done,
@@ -169,12 +169,12 @@ namespace erim::logs
             ring_push_serialized(ctx->cur->line);
             ctx->payload = ctx->cur->line;
             ctx->payload.push_back('\n');
-            ctx->st = erim::snapshot::FsStat{};
+            ctx->st = erim::unified::FsStat{};
             ctx->ok = 0;
             const bool sent =
                 erim::ftp_io::dispatch_file_then<
-                    erim::pool::FileTask::FileStat>(
-                    erim::snapshot::FileStatReq{
+                    erim::unified::FileTask::FileStat>(
+                    erim::unified::FileStatReq{
                         ctx->path_s.c_str(), &ctx->st, &ctx->ok, nullptr
                     },
                     &on_stat_done,

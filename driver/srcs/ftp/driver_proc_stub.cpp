@@ -22,7 +22,7 @@ namespace erim::proc
 
     std::filesystem::path get_state_directory() {
         std::filesystem::path base;
-        const std::string_view tmp_sv = erim::snapshot::resources_tmp_dir_sv();
+        const std::string_view tmp_sv = erim::unified::resources_tmp_dir_sv();
         if (!tmp_sv.empty()) {
             base = std::filesystem::path(std::string(tmp_sv)) / "erim-ftp";
         }

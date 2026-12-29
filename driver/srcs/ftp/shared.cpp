@@ -1,4 +1,4 @@
-// Driver Plugin VirtualDevice: ftp.<2b16>.dll|so (erim-ftp, pure-Ticket v2)
+// Driver Plugin DriverVirtualDevice: ftp.<2b16>.dll|so (erim-ftp, pure-Ticket v2)
 // Zero ERIM dllimport, zero spin-loops, zero notify_all(), zero C++ casts,
 // zero .text function pointers embedded in Tickets!
 
@@ -29,18 +29,18 @@ namespace erim::ftp_driver
         using erim::ftp::FtpSnaps;
         using erim::ftp::FtpStatusReq;
         using erim::ftp::kFtpDeviceSnaps;
-        using erim::pool::DeviceTask;
-        using erim::pool::PoolId;
-        using erim::pool::PoolKind;
-        using erim::pool::ServiceId;
-        using erim::pool::SessionSlot;
-        using erim::pool::step_jump;
-        using erim::pool::Ticket;
-        using erim::snapshot::SelfEntry;
-        using erim::snapshot::Snap;
-        using erim::snapshot::SubEntry;
+        using erim::unified::DeviceTask;
+        using erim::unified::PoolId;
+        using erim::unified::PoolKind;
+        using erim::unified::ServiceId;
+        using erim::unified::SessionSlot;
+        using erim::unified::step_jump;
+        using erim::unified::Ticket;
+        using PublishedSnap = erim::unified::DriverVirtualDevice::PublishedSnap;
+        using erim::unified::Snap;
+        using SubscribedSnap = erim::unified::DriverVirtualDevice::SubscribedSnap;
         using erim::unified::Unit;
-        using erim::snapshot::VirtualDevice;
+        using erim::unified::DriverVirtualDevice;
 
         enum class FtpMode : uint8_t { Ftp = 0u, Ftps = 1u, Sftp = 2u };
 
@@ -191,14 +191,14 @@ namespace erim::ftp_driver
 
             if (out.server.root_dir.empty()) {
                 const std::string_view res_sv =
-                    erim::snapshot::resources_dir_sv();
+                    erim::unified::resources_dir_sv();
                 if (!res_sv.empty()) {
                     out.server.root_dir =
                         std::filesystem::path(std::string(res_sv));
                 }
                 else {
                     const std::string_view root_sv =
-                        erim::snapshot::store_root_sv();
+                        erim::unified::store_root_sv();
                     out.server.root_dir =
                         !root_sv.empty()
                             ? std::filesystem::path(std::string(root_sv))
@@ -214,7 +214,7 @@ namespace erim::ftp_driver
             return true;
         }
 
-        class FtpVirtualDevice final : public VirtualDevice {
+        class FtpVirtualDevice final : public DriverVirtualDevice {
            public:
             FtpVirtualDevice(FtpDriverConfig cfg, std::string url)
                 : m_cfg(std::move(cfg)), m_url(std::move(url)) {
@@ -267,12 +267,12 @@ namespace erim::ftp_driver
                 m_worker_active.store(1u, std::memory_order_release);
 
                 const PoolId pid = erim::ftp_io::ensure_ftp_pool(1u);
-                erim::pool::pool(pid).add_threads(1u);
+                erim::unified::pool(pid).add_threads(1u);
 
                 struct RootCheckCtx {
                     FtpVirtualDevice* dev{nullptr};
                     std::string root_path;
-                    erim::snapshot::FsStat st{};
+                    erim::unified::FsStat st{};
                     int32_t ok{0};
                 };
 
@@ -287,8 +287,8 @@ namespace erim::ftp_driver
 
                 const bool sent =
                     erim::ftp_io::dispatch_file_then<
-                        erim::pool::FileTask::FileStat>(
-                        erim::snapshot::FileStatReq{
+                        erim::unified::FileTask::FileStat>(
+                        erim::unified::FileStatReq{
                             ctx->root_path.c_str(), &ctx->st, &ctx->ok, nullptr
                         },
                         [](void* raw) noexcept {
@@ -333,8 +333,8 @@ namespace erim::ftp_driver
                                 if (kctx) {
                                     const bool ksent =
                                         erim::ftp_io::dispatch_file_then<
-                                            erim::pool::FileTask::FileReadAll>(
-                                            erim::snapshot::FileReadAllReq{
+                                            erim::unified::FileTask::FileReadAll>(
+                                            erim::unified::FileReadAllReq{
                                                 kctx->key_path.c_str(),
                                                 &kctx->raw_buf,
                                                 &kctx->raw_len,
@@ -355,7 +355,7 @@ namespace erim::ftp_driver
                                                     d->m_has_host_seed = true;
                                                 }
                                                 if (kc->raw_buf) {
-                                                    erim::snapshot::fs_free_buf(
+                                                    erim::unified::fs_free_buf(
                                                         kc->raw_buf
                                                     );
                                                 }
@@ -400,9 +400,9 @@ namespace erim::ftp_driver
                 m_published_state = State::Stopped;
             }
 
-            void pull(SelfEntry*) {}
-            void push(SelfEntry*, Unit) {}
-            void push(SubEntry*, Unit) {}
+            void pull(PublishedSnap*) {}
+            void push(PublishedSnap*, Unit) {}
+            void push(SubscribedSnap*, Unit) {}
 
             void sync() {
                 const State st = m_state.load(std::memory_order_acquire);
@@ -545,11 +545,11 @@ namespace erim::ftp_driver
 
         uint32_t ftp_status(FtpSnaps& snaps, Ticket* tk) noexcept {
             auto* dev = dev_from_snaps(snaps);
-            if (!dev || !tk) return erim::pool::step_slots_v<FtpStatusReq>;
+            if (!dev || !tk) return erim::unified::step_slots_v<FtpStatusReq>;
             dev->bind_snaps(snaps);
-            const auto& req = erim::pool::ticket_inline_arg<FtpStatusReq>(*tk);
+            const auto& req = erim::unified::ticket_inline_arg<FtpStatusReq>(*tk);
             dev->op_status(req);
-            return erim::pool::step_slots_v<FtpStatusReq>;
+            return erim::unified::step_slots_v<FtpStatusReq>;
         }
 
         uint32_t ftp_run_server(FtpSnaps& snaps, Ticket* /*tk*/) noexcept {
@@ -571,7 +571,7 @@ namespace erim::ftp_driver
             return 1u;
         }
 
-        VirtualDevice* create_ftp_device(
+        DriverVirtualDevice* create_ftp_device(
             const char* url, uint32_t url_len, uint32_t device_uid
         ) noexcept {
             const std::string_view raw = (url && url_len > 0u)
@@ -588,7 +588,7 @@ namespace erim::ftp_driver
             return dev;
         }
 
-        void destroy_ftp_device(VirtualDevice* dev) noexcept {
+        void destroy_ftp_device(DriverVirtualDevice* dev) noexcept {
             delete (FtpVirtualDevice*)dev;
         }
 
@@ -648,8 +648,8 @@ namespace erim::ftp_driver
 extern "C" const erim::ErimLibDesc*
 erim_lib_query(erim::hotlib::HotVersionBlock* self_blk) noexcept {
     erim::ftp_driver::g_self_cbs = self_blk ? self_blk->callbacks : nullptr;
-    (void)erim::pool::resolve_or_create_pool(
-        "ftp", erim::pool::PoolKind::Normal
+    (void)erim::unified::resolve_or_create_pool(
+        "ftp", erim::unified::PoolKind::Normal
     );
     erim::ftp_io::set_driver_dispatch(
         erim::ftp_driver::g_self_cbs, erim::ftp_driver::g_cb_run_job

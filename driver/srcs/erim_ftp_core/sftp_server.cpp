@@ -545,7 +545,7 @@ namespace erim::server
             std::string pending_path1;
             std::string pending_path2;
             const char* pending_fail_msg{"Operation failed"};
-            erim::snapshot::FsStat fs_stat{};
+            erim::unified::FsStat fs_stat{};
             int32_t fs_ok{0};
             void* fs_handle{nullptr};
             size_t fs_io_bytes{0u};
@@ -642,8 +642,8 @@ namespace erim::server
                 auth_ok      = 0;
                 const bool sent =
                     erim::ftp_io::dispatch_file_then<
-                        erim::pool::FileTask::FileReadAll>(
-                        erim::snapshot::FileReadAllReq{
+                        erim::unified::FileTask::FileReadAll>(
+                        erim::unified::FileReadAllReq{
                             auth_paths[auth_path_idx].c_str(),
                             &auth_raw,
                             &auth_raw_len,
@@ -670,7 +670,7 @@ namespace erim::server
                     );
                 }
                 if (self->auth_raw) {
-                    erim::snapshot::fs_free_buf(self->auth_raw);
+                    erim::unified::fs_free_buf(self->auth_raw);
                     self->auth_raw = nullptr;
                 }
                 ++self->auth_path_idx;
@@ -951,16 +951,16 @@ namespace erim::server
                     return;
                 }
 
-                uint32_t mode = erim::snapshot::kFsOpenRead;
+                uint32_t mode = erim::unified::kFsOpenRead;
                 if (self->pending_wants_write) {
                     if (pf & SSH_FXF_APPEND) {
-                        mode = erim::snapshot::kFsOpenAppend;
+                        mode = erim::unified::kFsOpenAppend;
                     }
                     else if ((pf & SSH_FXF_TRUNC) || !exists) {
-                        mode = erim::snapshot::kFsOpenWriteTrunc;
+                        mode = erim::unified::kFsOpenWriteTrunc;
                     }
                     else {
-                        mode = erim::snapshot::kFsOpenReadWrite;
+                        mode = erim::unified::kFsOpenReadWrite;
                     }
                 }
 
@@ -968,8 +968,8 @@ namespace erim::server
                 self->fs_ok     = 0;
                 const bool sent =
                     erim::ftp_io::dispatch_file_then<
-                        erim::pool::FileTask::FileOpen>(
-                        erim::snapshot::FileOpenReq{
+                        erim::unified::FileTask::FileOpen>(
+                        erim::unified::FileOpenReq{
                             self->pending_path1.c_str(),
                             &self->fs_handle,
                             &self->fs_ok,
@@ -1063,8 +1063,8 @@ namespace erim::server
                 self->pending_fail_msg = "Remove failed";
                 const bool sent =
                     erim::ftp_io::dispatch_file_then<
-                        erim::pool::FileTask::FileRemove>(
-                        erim::snapshot::FilePathReq{
+                        erim::unified::FileTask::FileRemove>(
+                        erim::unified::FilePathReq{
                             self->pending_path1.c_str(), &self->fs_ok, nullptr
                         },
                         &on_status_bool_done,
@@ -1091,8 +1091,8 @@ namespace erim::server
                 self->pending_fail_msg = "Rmdir failed";
                 const bool sent =
                     erim::ftp_io::dispatch_file_then<
-                        erim::pool::FileTask::FileRemove>(
-                        erim::snapshot::FilePathReq{
+                        erim::unified::FileTask::FileRemove>(
+                        erim::unified::FilePathReq{
                             self->pending_path1.c_str(), &self->fs_ok, nullptr
                         },
                         &on_status_bool_done,
@@ -1327,12 +1327,12 @@ namespace erim::server
                         pending_wants_write = wants_write;
                         pending_norm        = std::move(norm);
                         pending_path1       = path_to_utf8(*hp);
-                        fs_stat             = erim::snapshot::FsStat{};
+                        fs_stat             = erim::unified::FsStat{};
                         fs_ok               = 0;
                         const bool sent =
                             erim::ftp_io::dispatch_file_then<
-                                erim::pool::FileTask::FileStat>(
-                                erim::snapshot::FileStatReq{
+                                erim::unified::FileTask::FileStat>(
+                                erim::unified::FileStatReq{
                                     pending_path1.c_str(),
                                     &fs_stat,
                                     &fs_ok,
@@ -1385,8 +1385,8 @@ namespace erim::server
                         fs_ok       = 0;
                         const bool sent =
                             erim::ftp_io::dispatch_file_then<
-                                erim::pool::FileTask::FileRead>(
-                                erim::snapshot::FileIoReq{
+                                erim::unified::FileTask::FileRead>(
+                                erim::unified::FileIoReq{
                                     it->second.file.get(),
                                     nullptr,
                                     fs_read_buf.data(),
@@ -1461,8 +1461,8 @@ namespace erim::server
                         fs_ok          = 0;
                         const bool sent =
                             erim::ftp_io::dispatch_file_then<
-                                erim::pool::FileTask::FileWrite>(
-                                erim::snapshot::FileIoReq{
+                                erim::unified::FileTask::FileWrite>(
+                                erim::unified::FileIoReq{
                                     it->second.file.get(),
                                     nullptr,
                                     fs_write_buf.data(),
@@ -1541,12 +1541,12 @@ namespace erim::server
                         }
                         pending_req_id = req_id;
                         pending_path1  = path_to_utf8(*hp);
-                        fs_stat        = erim::snapshot::FsStat{};
+                        fs_stat        = erim::unified::FsStat{};
                         fs_ok          = 0;
                         const bool sent =
                             erim::ftp_io::dispatch_file_then<
-                                erim::pool::FileTask::FileStat>(
-                                erim::snapshot::FileStatReq{
+                                erim::unified::FileTask::FileStat>(
+                                erim::unified::FileStatReq{
                                     pending_path1.c_str(),
                                     &fs_stat,
                                     &fs_ok,
@@ -1602,8 +1602,8 @@ namespace erim::server
                         pending_fail_msg = "Mkdir failed";
                         fs_ok            = 0;
                         const bool sent  = erim::ftp_io::dispatch_file_then<
-                             erim::pool::FileTask::FileMkdir>(
-                            erim::snapshot::FileMkdirReq{
+                             erim::unified::FileTask::FileMkdir>(
+                            erim::unified::FileMkdirReq{
                                 pending_path1.c_str(), &fs_ok, nullptr, 0u
                             },
                             &on_status_bool_done,
@@ -1653,12 +1653,12 @@ namespace erim::server
                         }
                         pending_req_id = req_id;
                         pending_path1  = path_to_utf8(*hp);
-                        fs_stat        = erim::snapshot::FsStat{};
+                        fs_stat        = erim::unified::FsStat{};
                         fs_ok          = 0;
                         const bool sent =
                             erim::ftp_io::dispatch_file_then<
-                                erim::pool::FileTask::FileStat>(
-                                erim::snapshot::FileStatReq{
+                                erim::unified::FileTask::FileStat>(
+                                erim::unified::FileStatReq{
                                     pending_path1.c_str(),
                                     &fs_stat,
                                     &fs_ok,
@@ -1717,8 +1717,8 @@ namespace erim::server
                         pending_fail_msg = "Rename failed";
                         fs_ok            = 0;
                         const bool sent  = erim::ftp_io::dispatch_file_then<
-                             erim::pool::FileTask::FileRename>(
-                            erim::snapshot::FileTwoPathReq{
+                             erim::unified::FileTask::FileRename>(
+                            erim::unified::FileTwoPathReq{
                                 pending_path1.c_str(),
                                 pending_path2.c_str(),
                                 &fs_ok,

@@ -7,32 +7,32 @@
 
 namespace erim::ftp
 {
-    inline constexpr erim::snapshot::SnapDesc kFtpDeviceSnaps[] = {
-        {"dev", erim::snapshot::TypeCode::VAR_U64()},
-        {"connected", erim::snapshot::TypeCode::VAR_BOOL()},
-        {"status", erim::snapshot::TypeCode::VAR_U32()},
-        {"pending", erim::snapshot::TypeCode::VAR_U32()},
-        {"err_code", erim::snapshot::TypeCode::VAR_U32()},
-        {"active_clients", erim::snapshot::TypeCode::VAR_U32()},
-        {"bytes_done", erim::snapshot::TypeCode::VAR_U64()},
-        {"total_bytes", erim::snapshot::TypeCode::VAR_U64()},
-        {"cwd", erim::snapshot::TypeCode::VEC_UTF8()},
-        {"last_file", erim::snapshot::TypeCode::VEC_UTF8()},
-        {"server", erim::snapshot::TypeCode::VAR_U64()},
+    inline constexpr erim::unified::SnapDesc kFtpDeviceSnaps[] = {
+        {"dev", erim::unified::TypeCode::VAR_U64()},
+        {"connected", erim::unified::TypeCode::VAR_BOOL()},
+        {"status", erim::unified::TypeCode::VAR_U32()},
+        {"pending", erim::unified::TypeCode::VAR_U32()},
+        {"err_code", erim::unified::TypeCode::VAR_U32()},
+        {"active_clients", erim::unified::TypeCode::VAR_U32()},
+        {"bytes_done", erim::unified::TypeCode::VAR_U64()},
+        {"total_bytes", erim::unified::TypeCode::VAR_U64()},
+        {"cwd", erim::unified::TypeCode::VEC_UTF8()},
+        {"last_file", erim::unified::TypeCode::VEC_UTF8()},
+        {"server", erim::unified::TypeCode::VAR_U64()},
     };
 
     struct FtpSnaps {
-        erim::snapshot::Snap* const dev;
-        erim::snapshot::Snap* const connected;
-        erim::snapshot::Snap* const status;
-        erim::snapshot::Snap* const pending;
-        erim::snapshot::Snap* const err_code;
-        erim::snapshot::Snap* const active_clients;
-        erim::snapshot::Snap* const bytes_done;
-        erim::snapshot::Snap* const total_bytes;
-        erim::snapshot::Snap* const cwd;
-        erim::snapshot::Snap* const last_file;
-        erim::snapshot::Snap* const server;
+        erim::unified::Snap* const dev;
+        erim::unified::Snap* const connected;
+        erim::unified::Snap* const status;
+        erim::unified::Snap* const pending;
+        erim::unified::Snap* const err_code;
+        erim::unified::Snap* const active_clients;
+        erim::unified::Snap* const bytes_done;
+        erim::unified::Snap* const total_bytes;
+        erim::unified::Snap* const cwd;
+        erim::unified::Snap* const last_file;
+        erim::unified::Snap* const server;
     };
 
     struct FtpStatusReq {

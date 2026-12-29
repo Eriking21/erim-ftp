@@ -153,7 +153,7 @@ namespace erim::vfs
         struct StatJob {
             std::string hp_s;
             std::string fname;
-            erim::snapshot::FsStat st{};
+            erim::unified::FsStat st{};
             int32_t ok{0};
             void (*cb)(void*, std::optional<VfsEntry>) noexcept {nullptr};
             void* ctx{nullptr};
@@ -170,8 +170,8 @@ namespace erim::vfs
         }
 
         const bool sent =
-            erim::ftp_io::dispatch_file_then<erim::pool::FileTask::FileStat>(
-                erim::snapshot::FileStatReq{
+            erim::ftp_io::dispatch_file_then<erim::unified::FileTask::FileStat>(
+                erim::unified::FileStatReq{
                     job->hp_s.c_str(), &job->st, &job->ok, nullptr
                 },
                 [](void* raw) noexcept {
@@ -226,7 +226,7 @@ namespace erim::vfs
         }
 
         auto dir_cb = [](void* dctx,
-                         const erim::snapshot::FsDirEntry& de) noexcept
+                         const erim::unified::FsDirEntry& de) noexcept
             -> bool {
             auto* vec = (std::vector<VfsEntry>*)dctx;
             VfsEntry ve;
@@ -239,8 +239,8 @@ namespace erim::vfs
         };
 
         const bool sent =
-            erim::ftp_io::dispatch_file_then<erim::pool::FileTask::FileListDir>(
-                erim::snapshot::FileListDirReq{
+            erim::ftp_io::dispatch_file_then<erim::unified::FileTask::FileListDir>(
+                erim::unified::FileListDirReq{
                     job->hp_s.c_str(), dir_cb, &job->out, &job->ok, nullptr
                 },
                 [](void* raw) noexcept {

@@ -21,7 +21,7 @@ namespace erim::ftp_io
     namespace detail
     {
         struct FtpIoState {
-            std::atomic<erim::pool::PoolId> ftp_pool{erim::pool::AUTO_POOL};
+            std::atomic<erim::unified::PoolId> ftp_pool{erim::unified::AUTO_POOL};
             void* const* self_cbs{nullptr};
             uint8_t cb_run_job{0u};
         };
@@ -40,33 +40,33 @@ namespace erim::ftp_io
     }
 
     inline void ensure_file_pool() noexcept {
-        auto& fp = erim::pool::pool(erim::pool::FILE_POOL);
+        auto& fp = erim::unified::pool(erim::unified::FILE_POOL);
         if (fp.get_readers() == 0u) [[unlikely]] {
             fp.start(2u);
         }
     }
 
     inline void ensure_snapshot_pool() noexcept {
-        auto& sp = erim::pool::pool(erim::pool::SNAPSHOT_POOL);
+        auto& sp = erim::unified::pool(erim::unified::SNAPSHOT_POOL);
         if (sp.get_readers() == 0u) [[unlikely]] {
             sp.start(1u);
         }
     }
 
-    inline erim::pool::PoolId ensure_ftp_pool(uint32_t min_threads = 1u) noexcept {
+    inline erim::unified::PoolId ensure_ftp_pool(uint32_t min_threads = 1u) noexcept {
         auto& st = detail::state();
-        erim::pool::PoolId pid =
+        erim::unified::PoolId pid =
             st.ftp_pool.load(std::memory_order_acquire);
-        if (pid >= erim::pool::MAX_POOLS_COUNT) [[unlikely]] {
-            pid = erim::pool::resolve_or_create_pool(
-                "ftp", erim::pool::PoolKind::Normal
+        if (pid >= erim::unified::MAX_POOLS_COUNT) [[unlikely]] {
+            pid = erim::unified::resolve_or_create_pool(
+                "ftp", erim::unified::PoolKind::Normal
             );
-            if (pid >= erim::pool::MAX_POOLS_COUNT) {
-                pid = erim::pool::ROUTINE_POOL;
+            if (pid >= erim::unified::MAX_POOLS_COUNT) {
+                pid = erim::unified::ROUTINE_POOL;
             }
             st.ftp_pool.store(pid, std::memory_order_release);
         }
-        auto& p = erim::pool::pool(pid);
+        auto& p = erim::unified::pool(pid);
         if (p.get_readers() < min_threads) {
             p.start(min_threads - p.get_readers());
         }
@@ -79,8 +79,8 @@ namespace erim::ftp_io
         auto* box = new (std::nothrow) FtpJobBox{fn, ctx};
         if (!box) return false;
 
-        const erim::pool::PoolId pid = ensure_ftp_pool(1u);
-        erim::pool::pool(pid).add_threads(1u);
+        const erim::unified::PoolId pid = ensure_ftp_pool(1u);
+        erim::unified::pool(pid).add_threads(1u);
 
         const auto& st        = detail::state();
         const bool pinned_drv = (st.self_cbs != nullptr && st.cb_run_job != 0u);
@@ -88,9 +88,9 @@ namespace erim::ftp_io
         if (!pinned_drv) {
             struct StandaloneRunner {
                 FtpJobBox* box;
-                erim::pool::Ticket::Routine<3u, 1u, 0u> r{};
+                erim::unified::Ticket::Routine<3u, 1u, 0u> r{};
                 static uint32_t run(
-                    erim::snapshot::VirtualDevice* raw, erim::pool::Ticket*
+                    erim::unified::DriverVirtualDevice* raw, erim::unified::Ticket*
                 ) noexcept {
                     auto* sr = (StandaloneRunner*)raw;
                     auto* b  = sr->box;
@@ -110,21 +110,21 @@ namespace erim::ftp_io
                 delete box;
                 return false;
             }
-            auto* s0      = (erim::pool::SessionSlot*)(&sr->r[0]);
-            s0->dev       = (erim::snapshot::VirtualDevice*)sr;
+            auto* s0      = (erim::unified::SessionSlot*)(&sr->r[0]);
+            s0->dev       = (erim::unified::DriverVirtualDevice*)sr;
             s0->callbacks = kSrCbs;
-            sr->r[1]      = erim::pool::Ticket{
-                     .head = erim::pool::Ticket::Head::make(
-                    erim::pool::ServiceId::DeviceCall,
-                    erim::pool::DeviceTask::Call,
+            sr->r[1]      = erim::unified::Ticket{
+                     .head = erim::unified::Ticket::Head::make(
+                    erim::unified::ServiceId::DeviceCall,
+                    erim::unified::DeviceTask::Call,
                     pid,
                     1u
                 ),
                      .idx   = (1u << 8u) | 1u,
                      .value = erim::unified::Unit::zero()
             };
-            sr->r[2] = erim::pool::Ticket{
-                .head  = erim::pool::Ticket::Head::make(erim::pool::ServiceId::Noop),
+            sr->r[2] = erim::unified::Ticket{
+                .head  = erim::unified::Ticket::Head::make(erim::unified::ServiceId::Noop),
                 .idx   = 0u,
                 .value = erim::unified::Unit::zero()
             };
@@ -132,41 +132,41 @@ namespace erim::ftp_io
             return true;
         }
 
-        erim::pool::Ticket* base =
-            erim::pool::routine_bucket_alloc(2u, pid, 3u, 1u, 4u, 4u);
+        erim::unified::Ticket* base =
+            erim::unified::routine_bucket_alloc(2u, pid, 3u, 1u, 4u, 4u);
         if (!base) {
             delete box;
             return false;
         }
 
         erim::hotlib::retain_version(st.self_cbs);
-        auto* sess      = (erim::pool::SessionSlot*)(base + 2u);
-        sess->dev       = (erim::snapshot::VirtualDevice*)box;
+        auto* sess      = (erim::unified::SessionSlot*)(base + 2u);
+        sess->dev       = (erim::unified::DriverVirtualDevice*)box;
         sess->callbacks = st.self_cbs;
 
-        base[3u] = erim::pool::Ticket{
-            .head = erim::pool::Ticket::Head::make(
-                erim::pool::ServiceId::DeviceCall,
-                erim::pool::DeviceTask::Call,
+        base[3u] = erim::unified::Ticket{
+            .head = erim::unified::Ticket::Head::make(
+                erim::unified::ServiceId::DeviceCall,
+                erim::unified::DeviceTask::Call,
                 pid,
                 st.cb_run_job
             ),
             .idx   = (1u << 8u) | 1u,
             .value = erim::unified::Unit::zero()
         };
-        base[4u] = erim::pool::Ticket{
-            .head  = erim::pool::Ticket::Head::make(erim::pool::ServiceId::Noop),
+        base[4u] = erim::unified::Ticket{
+            .head  = erim::unified::Ticket::Head::make(erim::unified::ServiceId::Noop),
             .idx   = 3u,
             .value = erim::unified::Unit::zero()
         };
-        const erim::pool::Ticket master{
-            .head    = erim::pool::Ticket::Head::make(
-                erim::pool::ServiceId::Master, 0u, pid
+        const erim::unified::Ticket master{
+            .head    = erim::unified::Ticket::Head::make(
+                erim::unified::ServiceId::Master, 0u, pid
             ),
             .idx     = 3u,
             .routine = base
         };
-        erim::pool::pool(pid).store(master);
+        erim::unified::pool(pid).store(master);
         return true;
     }
 
@@ -183,28 +183,28 @@ namespace erim::ftp_io
         ensure_file_pool();
 
         if (!cont_fn) {
-            return erim::Routine<erim::pool::FILE_POOL>()
-                .template service<erim::pool::ServiceId::File, FileTaskId>(req)
+            return erim::Routine<erim::unified::FILE_POOL>()
+                .template service<erim::unified::ServiceId::File, FileTaskId>(req)
                 .deliver();
         }
 
         auto* box = new (std::nothrow) FtpJobBox{cont_fn, cont_ctx};
         if (!box) return false;
 
-        const erim::pool::PoolId ftp_pid = ensure_ftp_pool(1u);
+        const erim::unified::PoolId ftp_pid = ensure_ftp_pool(1u);
         const auto& st                   = detail::state();
         const bool pinned_drv = (st.self_cbs != nullptr && st.cb_run_job != 0u);
 
-        constexpr uint32_t kFileSlots = erim::pool::step_slots_v<ReqT>;
+        constexpr uint32_t kFileSlots = erim::unified::step_slots_v<ReqT>;
         constexpr bool kInlineInValue =
             (sizeof(ReqT) <= 8u && alignof(ReqT) <= 8u);
 
-        auto write_file_step = [&](erim::pool::Ticket* dst) noexcept {
-            dst[0] = erim::pool::Ticket{
-                .head = erim::pool::Ticket::Head::make(
-                    erim::pool::ServiceId::File,
+        auto write_file_step = [&](erim::unified::Ticket* dst) noexcept {
+            dst[0] = erim::unified::Ticket{
+                .head = erim::unified::Ticket::Head::make(
+                    erim::unified::ServiceId::File,
                     FileTaskId,
-                    erim::pool::FILE_POOL,
+                    erim::unified::FILE_POOL,
                     0u
                 ),
                 .idx   = ((kFileSlots & 0xFFu) << 8u),
@@ -230,9 +230,9 @@ namespace erim::ftp_io
         if (!pinned_drv) {
             struct StandaloneFileRunner {
                 FtpJobBox* box;
-                erim::pool::Ticket::Routine<kFileSlots + 3u, 1u, 0u> r{};
+                erim::unified::Ticket::Routine<kFileSlots + 3u, 1u, 0u> r{};
                 static uint32_t run(
-                    erim::snapshot::VirtualDevice* raw, erim::pool::Ticket*
+                    erim::unified::DriverVirtualDevice* raw, erim::unified::Ticket*
                 ) noexcept {
                     auto* sr = (StandaloneFileRunner*)raw;
                     auto* b  = sr->box;
@@ -252,27 +252,27 @@ namespace erim::ftp_io
                 delete box;
                 return false;
             }
-            auto* s0      = (erim::pool::SessionSlot*)(&sr->r[0]);
-            s0->dev       = (erim::snapshot::VirtualDevice*)sr;
+            auto* s0      = (erim::unified::SessionSlot*)(&sr->r[0]);
+            s0->dev       = (erim::unified::DriverVirtualDevice*)sr;
             s0->callbacks = kSrCbs;
             write_file_step(&sr->r[1]);
             constexpr uint32_t kContIdx = 1u + kFileSlots;
-            sr->r[kContIdx]             = erim::pool::Ticket{
-                            .head = erim::pool::Ticket::Head::make(
-                    erim::pool::ServiceId::DeviceCall,
-                    erim::pool::DeviceTask::Call,
+            sr->r[kContIdx]             = erim::unified::Ticket{
+                            .head = erim::unified::Ticket::Head::make(
+                    erim::unified::ServiceId::DeviceCall,
+                    erim::unified::DeviceTask::Call,
                     ftp_pid,
                     1u
                 ),
                             .idx   = (1u << 8u) | (kContIdx & 0xFFu),
                             .value = erim::unified::Unit::zero()
             };
-            sr->r[kContIdx + 1u] = erim::pool::Ticket{
-                .head  = erim::pool::Ticket::Head::make(erim::pool::ServiceId::Noop),
+            sr->r[kContIdx + 1u] = erim::unified::Ticket{
+                .head  = erim::unified::Ticket::Head::make(erim::unified::ServiceId::Noop),
                 .idx   = 0u,
                 .value = erim::unified::Unit::zero()
             };
-            sr->r.store(erim::pool::FILE_POOL);
+            sr->r.store(erim::unified::FILE_POOL);
             return true;
         }
 
@@ -282,9 +282,9 @@ namespace erim::ftp_io
         constexpr uint32_t kTotalSlots = kNoopPos + 1u;
         constexpr uint32_t kBucket     = (kTotalSlots + 3u) / 4u;
 
-        erim::pool::Ticket* base = erim::pool::routine_bucket_alloc(
+        erim::unified::Ticket* base = erim::unified::routine_bucket_alloc(
             kBucket,
-            erim::pool::FILE_POOL,
+            erim::unified::FILE_POOL,
             kFirst,
             1u,
             kNoopPos,
@@ -296,34 +296,34 @@ namespace erim::ftp_io
         }
 
         erim::hotlib::retain_version(st.self_cbs);
-        auto* sess      = (erim::pool::SessionSlot*)(base + 2u);
-        sess->dev       = (erim::snapshot::VirtualDevice*)box;
+        auto* sess      = (erim::unified::SessionSlot*)(base + 2u);
+        sess->dev       = (erim::unified::DriverVirtualDevice*)box;
         sess->callbacks = st.self_cbs;
 
         write_file_step(base + kFirst);
-        base[kContPos] = erim::pool::Ticket{
-            .head = erim::pool::Ticket::Head::make(
-                erim::pool::ServiceId::DeviceCall,
-                erim::pool::DeviceTask::Call,
+        base[kContPos] = erim::unified::Ticket{
+            .head = erim::unified::Ticket::Head::make(
+                erim::unified::ServiceId::DeviceCall,
+                erim::unified::DeviceTask::Call,
                 ftp_pid,
                 st.cb_run_job
             ),
             .idx   = (1u << 8u) | ((kContPos - 2u) & 0xFFu),
             .value = erim::unified::Unit::zero()
         };
-        base[kNoopPos] = erim::pool::Ticket{
-            .head  = erim::pool::Ticket::Head::make(erim::pool::ServiceId::Noop),
+        base[kNoopPos] = erim::unified::Ticket{
+            .head  = erim::unified::Ticket::Head::make(erim::unified::ServiceId::Noop),
             .idx   = kNoopPos - 1u,
             .value = erim::unified::Unit::zero()
         };
-        const erim::pool::Ticket master{
-            .head = erim::pool::Ticket::Head::make(
-                erim::pool::ServiceId::Master, 0u, erim::pool::FILE_POOL
+        const erim::unified::Ticket master{
+            .head = erim::unified::Ticket::Head::make(
+                erim::unified::ServiceId::Master, 0u, erim::unified::FILE_POOL
             ),
             .idx     = kFirst,
             .routine = base
         };
-        erim::pool::pool(erim::pool::FILE_POOL).store(master);
+        erim::unified::pool(erim::unified::FILE_POOL).store(master);
         return true;
     }
 
@@ -336,8 +336,8 @@ namespace erim::ftp_io
         };
         auto* ctx = new (std::nothrow) Ctx{std::move(path), 0};
         if (!ctx) return;
-        const bool sent = dispatch_file_then<erim::pool::FileTask::FileMkdir>(
-            erim::snapshot::FileMkdirReq{
+        const bool sent = dispatch_file_then<erim::unified::FileTask::FileMkdir>(
+            erim::unified::FileMkdirReq{
                 ctx->path.c_str(),
                 &ctx->ok,
                 nullptr,
@@ -361,8 +361,8 @@ namespace erim::ftp_io
             new (std::nothrow) Ctx{std::move(path), std::move(data), 0};
         if (!ctx) return;
         const bool sent =
-            dispatch_file_then<erim::pool::FileTask::FileWriteAtomic>(
-                erim::snapshot::FileWriteAllReq{
+            dispatch_file_then<erim::unified::FileTask::FileWriteAtomic>(
+                erim::unified::FileWriteAllReq{
                     ctx->path.c_str(),
                     ctx->data.data(),
                     ctx->data.size(),
@@ -378,27 +378,27 @@ namespace erim::ftp_io
     inline void file_close_async(void* handle) noexcept {
         if (!handle) return;
         ensure_file_pool();
-        erim::pool::Ticket tk{};
-        tk.head = erim::pool::Ticket::Head::make(
-            erim::pool::ServiceId::File,
-            erim::pool::FileTask::FileClose,
-            erim::pool::FILE_POOL,
+        erim::unified::Ticket tk{};
+        tk.head = erim::unified::Ticket::Head::make(
+            erim::unified::ServiceId::File,
+            erim::unified::FileTask::FileClose,
+            erim::unified::FILE_POOL,
             1u
         );
         tk.value = erim::unified::Unit::from_ptr(handle);
-        erim::pool::pool(erim::pool::FILE_POOL).store(tk);
+        erim::unified::pool(erim::unified::FILE_POOL).store(tk);
     }
 
     inline void submit_snap_bool(
-        uint8_t* owner_key, const erim::snapshot::Snap* snap, bool v
+        uint8_t* owner_key, const erim::unified::Snap* snap, bool v
     ) noexcept {
         if (!owner_key || !snap) return;
         ensure_snapshot_pool();
-        (void)erim::Routine<erim::pool::SNAPSHOT_POOL>()
+        (void)erim::Routine<erim::unified::SNAPSHOT_POOL>()
             .service<
-                erim::pool::ServiceId::Snapshot,
-                erim::pool::SnapTask::SnapWrite>(
-                erim::snapshot::SnapWriteReq{
+                erim::unified::ServiceId::Snapshot,
+                erim::unified::SnapTask::SnapWrite>(
+                erim::unified::SnapWriteReq{
                     snap,
                     nullptr,
                     erim::unified::Unit::from_u8(v ? 1u : 0u),
@@ -411,15 +411,15 @@ namespace erim::ftp_io
     }
 
     inline void submit_snap_u32(
-        uint8_t* owner_key, const erim::snapshot::Snap* snap, uint32_t v
+        uint8_t* owner_key, const erim::unified::Snap* snap, uint32_t v
     ) noexcept {
         if (!owner_key || !snap) return;
         ensure_snapshot_pool();
-        (void)erim::Routine<erim::pool::SNAPSHOT_POOL>()
+        (void)erim::Routine<erim::unified::SNAPSHOT_POOL>()
             .service<
-                erim::pool::ServiceId::Snapshot,
-                erim::pool::SnapTask::SnapWrite>(
-                erim::snapshot::SnapWriteReq{
+                erim::unified::ServiceId::Snapshot,
+                erim::unified::SnapTask::SnapWrite>(
+                erim::unified::SnapWriteReq{
                     snap,
                     nullptr,
                     erim::unified::Unit::from_u32(v),
@@ -432,15 +432,15 @@ namespace erim::ftp_io
     }
 
     inline void submit_snap_u64(
-        uint8_t* owner_key, const erim::snapshot::Snap* snap, uint64_t v
+        uint8_t* owner_key, const erim::unified::Snap* snap, uint64_t v
     ) noexcept {
         if (!owner_key || !snap) return;
         ensure_snapshot_pool();
-        (void)erim::Routine<erim::pool::SNAPSHOT_POOL>()
+        (void)erim::Routine<erim::unified::SNAPSHOT_POOL>()
             .service<
-                erim::pool::ServiceId::Snapshot,
-                erim::pool::SnapTask::SnapWrite>(
-                erim::snapshot::SnapWriteReq{
+                erim::unified::ServiceId::Snapshot,
+                erim::unified::SnapTask::SnapWrite>(
+                erim::unified::SnapWriteReq{
                     snap,
                     nullptr,
                     erim::unified::Unit::from_u64(v),
