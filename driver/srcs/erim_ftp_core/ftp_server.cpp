@@ -14,11 +14,10 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <memory>
+#include <new>
 #include <sstream>
 #include <vector>
-#include "snapshot.hpp"
 
 namespace erim::server
 {
@@ -196,588 +195,971 @@ namespace erim::server
             return erim::net::kInvalidSocket;
         }
 
-        void handle_ftp_client(
-            erim::net::SocketHandle cfd,
-            const std::string& peer_ip,
-            const ServerConfig& cfg,
-            erim::tls::TlsServerContext* tls_ctx,
-            std::shared_ptr<std::atomic<uint32_t>> pasv_cursor
-        ) {
-            const std::string_view proto = cfg.use_ftps ? "FTPS" : "FTP";
-            erim::net::set_socket_timeout(cfd, 120000);
-            Channel ctrl(cfd);
+        // Pure-Ticket Async Continuation FTP Client Session
+        // Never waits on FILE_POOL; chains ServiceId::File -> ftp_pool callback.
+        struct FtpClientSession {
+            const ServerConfig& cfg;
+            std::string peer_ip;
+            std::string_view proto;
+            std::shared_ptr<std::atomic<uint32_t>> pasv_cursor;
+            Channel ctrl;
+            SessionContext s;
 
-            SessionContext s{
-                cfg,
-                erim::vfs::ChrootVfs(cfg.root_dir, false),
-                tls_ctx,
-                erim::net::get_socket_local_ip(cfd),
-                false,
-                {},
-                "/",
-                false,
-                0,
-                {},
-                erim::net::kInvalidSocket,
-                false,
-                {},
-                0
-            };
-            auto& vfs = s.vfs;
+            // Pending async file operation state
+            std::string pending_cmd;
+            std::string pending_arg;
+            std::string pending_target;
+            std::string pending_path1;
+            std::string pending_path2;
+            std::unique_ptr<Channel> data_ch;
+            void* file_handle{nullptr};
+            erim::snapshot::FsStat fs_stat{};
+            int32_t fs_ok{0};
+            size_t io_got{0u};
+            size_t io_want{0u};
+            int64_t io_offset{0};
+            std::vector<char> io_buf;
 
-            ctrl.send_str("220 erim-ftp C++23 Server Ready\r\n");
+            FtpClientSession(
+                erim::net::SocketHandle cfd,
+                std::string pip,
+                const ServerConfig& c,
+                erim::tls::TlsServerContext* tls_ctx,
+                std::shared_ptr<std::atomic<uint32_t>> pcur
+            )
+                : cfg(c),
+                  peer_ip(std::move(pip)),
+                  proto(c.use_ftps ? "FTPS" : "FTP"),
+                  pasv_cursor(std::move(pcur)),
+                  ctrl(cfd),
+                  s{c,
+                    erim::vfs::ChrootVfs(c.root_dir, false),
+                    tls_ctx,
+                    erim::net::get_socket_local_ip(cfd),
+                    false,
+                    {},
+                    "/",
+                    false,
+                    0,
+                    {},
+                    erim::net::kInvalidSocket,
+                    false,
+                    {},
+                    0} {}
 
-            std::string line;
-            while (!erim::proc::is_stop_requested() && ctrl.read_line(line)) {
-                if (line.empty()) continue;
-
-                size_t sp       = line.find(' ');
-                std::string cmd = to_upper(
-                    sp == std::string::npos ? line : line.substr(0, sp)
-                );
-                std::string arg = (sp == std::string::npos)
-                                      ? std::string{}
-                                      : line.substr(sp + 1);
-
-                if (cmd == "QUIT") {
-                    ctrl.send_str("221 Goodbye.\r\n");
-                    break;
+            ~FtpClientSession() {
+                if (file_handle) {
+                    erim::ftp_io::file_close_async(file_handle);
+                    file_handle = nullptr;
                 }
-                if (cmd == "NOOP") {
-                    ctrl.send_str("200 OK.\r\n");
-                    continue;
+                if (data_ch) {
+                    data_ch->close();
+                    data_ch.reset();
                 }
-                if (cmd == "SYST") {
-                    ctrl.send_str("215 UNIX Type: L8\r\n");
-                    continue;
+            }
+
+            static void start_thunk(void* raw) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                erim::net::set_socket_timeout(self->ctrl.raw_fd(), 120000);
+                self->ctrl.send_str("220 erim-ftp C++23 Server Ready\r\n");
+                self->resume_loop();
+            }
+
+            void close_transfer(bool send_reply, bool ok_reply) noexcept {
+                if (file_handle) {
+                    erim::ftp_io::file_close_async(file_handle);
+                    file_handle = nullptr;
                 }
-                if (cmd == "FEAT") {
-                    std::string feat =
-                        "211-Features:\r\n"
-                        " UTF8\r\n"
-                        " PASV\r\n"
-                        " EPSV\r\n"
-                        " SIZE\r\n"
-                        " MDTM\r\n"
-                        " REST STREAM\r\n"
-                        " MLST type*;size*;modify*;\r\n"
-                        " MLSD\r\n";
-                    if (cfg.use_ftps) {
-                        feat +=
-                            " AUTH TLS\r\n"
-                            " PBSZ\r\n"
-                            " PROT\r\n";
+                if (data_ch) {
+                    data_ch->close();
+                    data_ch.reset();
+                }
+                if (send_reply) {
+                    ctrl.send_str(
+                        ok_reply ? "226 Transfer complete.\r\n"
+                                 : "426 Transfer aborted.\r\n"
+                    );
+                }
+                resume_loop();
+            }
+
+            // ── Async Continuations ──────────────────────────────────────────
+            static void on_cwd_stat(
+                void* raw, std::optional<erim::vfs::VfsEntry> st
+            ) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                if (st && st->is_dir) {
+                    self->s.cwd = self->pending_target;
+                    self->ctrl.send_str(
+                        "250 Directory changed to " + self->s.cwd + ".\r\n"
+                    );
+                }
+                else {
+                    self->ctrl.send_str("550 Directory not found.\r\n");
+                }
+                self->resume_loop();
+            }
+
+            static void on_list_dir(
+                void* raw, std::vector<erim::vfs::VfsEntry> entries
+            ) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                std::string payload;
+                for (const auto& e : entries) {
+                    if (self->pending_cmd == "NLST") {
+                        payload += e.name + "\r\n";
                     }
-                    feat += "211 End\r\n";
-                    ctrl.send_str(feat);
-                    continue;
-                }
-                if (cmd == "OPTS") {
-                    std::string up = to_upper(arg);
-                    if (up == "UTF8 ON" || up == "UTF-8 ON") {
-                        ctrl.send_str("200 UTF8 mode enabled.\r\n");
+                    else if (self->pending_cmd == "MLSD") {
+                        payload += erim::vfs::ChrootVfs::format_mlsd_line(e);
                     }
                     else {
-                        ctrl.send_str("200 OK.\r\n");
+                        payload +=
+                            erim::vfs::ChrootVfs::format_unix_ls_line(e);
                     }
-                    continue;
                 }
-                if (cmd == "AUTH") {
-                    std::string up = to_upper(arg);
-                    if (!cfg.use_ftps || !tls_ctx || !tls_ctx->is_ready()) {
-                        ctrl.send_str(
-                            "502 TLS not enabled on this server.\r\n"
-                        );
-                        continue;
-                    }
-                    if (up != "TLS" && up != "SSL" && up != "TLS-C") {
-                        ctrl.send_str("504 Unsupported AUTH mechanism.\r\n");
-                        continue;
-                    }
-                    if (ctrl.is_tls()) {
-                        ctrl.send_str("534 Already secured with TLS.\r\n");
-                        continue;
-                    }
-                    ctrl.send_str("234 Proceed with TLS negotiation.\r\n");
-                    std::string tls_err;
-                    if (!ctrl.upgrade_tls(*tls_ctx, tls_err)) {
+                if (self->data_ch) {
+                    self->data_ch->send_str(payload);
+                    self->data_ch->close();
+                    self->data_ch.reset();
+                }
+                self->ctrl.send_str("226 Transfer complete.\r\n");
+                self->resume_loop();
+            }
+
+            static void on_mlst_stat(
+                void* raw, std::optional<erim::vfs::VfsEntry> st
+            ) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                if (!st) {
+                    self->ctrl.send_str("550 Not found.\r\n");
+                }
+                else {
+                    self->ctrl.send_str(
+                        "250-Listing " + self->pending_target + "\r\n "
+                        + erim::vfs::ChrootVfs::format_mlsd_line(*st)
+                        + "250 End\r\n"
+                    );
+                }
+                self->resume_loop();
+            }
+
+            static void on_size_stat(
+                void* raw, std::optional<erim::vfs::VfsEntry> st
+            ) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                if (st && !st->is_dir) {
+                    self->ctrl.send_str(
+                        "213 " + std::to_string(st->size) + "\r\n"
+                    );
+                }
+                else {
+                    self->ctrl.send_str("550 File not found.\r\n");
+                }
+                self->resume_loop();
+            }
+
+            static void on_mdtm_stat(
+                void* raw, std::optional<erim::vfs::VfsEntry> st
+            ) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                if (st) {
+                    self->ctrl.send_str(
+                        "213 "
+                        + erim::vfs::ChrootVfs::format_mdtm(st->mtime)
+                        + "\r\n"
+                    );
+                }
+                else {
+                    self->ctrl.send_str("550 File not found.\r\n");
+                }
+                self->resume_loop();
+            }
+
+            // ── RETR Async Chain: Stat -> Open -> Read loop -> Close ─────────
+            static void on_retr_stat(void* raw) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                if (self->fs_ok == 0 || !self->fs_stat.is_regular) {
+                    self->ctrl.send_str("550 File not found.\r\n");
+                    self->resume_loop();
+                    return;
+                }
+                self->file_handle = nullptr;
+                self->fs_ok       = 0;
+                const bool sent   = erim::ftp_io::dispatch_file_then<
+                      erim::pool::FileTask::FileOpen>(
+                    erim::snapshot::FileOpenReq{
+                        self->pending_path1.c_str(),
+                        &self->file_handle,
+                        &self->fs_ok,
+                        nullptr,
+                        erim::snapshot::kFsOpenRead
+                    },
+                    &on_retr_open,
+                    self
+                );
+                if (!sent) {
+                    self->ctrl.send_str("550 Cannot open file.\r\n");
+                    self->resume_loop();
+                }
+            }
+
+            static void on_retr_open(void* raw) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                if (self->fs_ok == 0 || !self->file_handle) {
+                    self->file_handle = nullptr;
+                    self->ctrl.send_str("550 Cannot open file.\r\n");
+                    self->resume_loop();
+                    return;
+                }
+                self->io_offset =
+                    (self->s.rest_offset > 0) ? (int64_t)self->s.rest_offset : 0;
+                self->s.rest_offset = 0;
+
+                self->ctrl.send_str(
+                    "150 Opening binary mode data connection.\r\n"
+                );
+                std::string err;
+                self->data_ch = self->s.open_data_channel(err);
+                if (!self->data_ch) {
+                    erim::ftp_io::file_close_async(self->file_handle);
+                    self->file_handle = nullptr;
+                    self->ctrl.send_str("425 " + err + ".\r\n");
+                    self->resume_loop();
+                    return;
+                }
+                self->io_buf.resize(65536u);
+                self->retr_read_next();
+            }
+
+            void retr_read_next() noexcept {
+                io_got = 0u;
+                fs_ok  = 0;
+                const bool sent =
+                    erim::ftp_io::dispatch_file_then<
+                        erim::pool::FileTask::FileRead>(
+                        erim::snapshot::FileIoReq{
+                            file_handle,
+                            nullptr,
+                            io_buf.data(),
+                            (uint64_t)io_buf.size(),
+                            io_offset,
+                            &io_got,
+                            &fs_ok,
+                            nullptr,
+                            0u
+                        },
+                        &on_retr_read,
+                        this
+                    );
+                if (!sent) close_transfer(true, false);
+            }
+
+            static void on_retr_read(void* raw) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                if (self->fs_ok == 0 || self->io_got == 0u) {
+                    erim::logs::append_event(
+                        self->proto,
+                        self->cfg.port,
+                        self->peer_ip,
+                        "DOWNLOAD " + self->pending_target
+                    );
+                    self->close_transfer(true, true);
+                    return;
+                }
+                self->io_offset += (int64_t)self->io_got;
+                if (!self->data_ch
+                    || !self->data_ch->send_all(
+                        self->io_buf.data(), self->io_got
+                    )) {
+                    self->close_transfer(true, false);
+                    return;
+                }
+                self->retr_read_next();
+            }
+
+            // ── STOR / APPE Async Chain: Open -> Recv/Write loop -> Close ────
+            static void on_stor_open(void* raw) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                if (self->fs_ok == 0 || !self->file_handle) {
+                    self->file_handle = nullptr;
+                    self->ctrl.send_str("550 Cannot open file for writing.\r\n");
+                    self->resume_loop();
+                    return;
+                }
+                self->ctrl.send_str("150 Ok to send data.\r\n");
+                std::string err;
+                self->data_ch = self->s.open_data_channel(err);
+                if (!self->data_ch) {
+                    erim::ftp_io::file_close_async(self->file_handle);
+                    self->file_handle = nullptr;
+                    self->ctrl.send_str("425 " + err + ".\r\n");
+                    self->resume_loop();
+                    return;
+                }
+                self->io_buf.resize(65536u);
+                self->io_offset = (self->pending_cmd == "APPE") ? -1 : 0;
+                self->stor_recv_next();
+            }
+
+            void stor_recv_next() noexcept {
+                if (!data_ch) {
+                    close_transfer(true, false);
+                    return;
+                }
+                const int64_t n =
+                    data_ch->recv_some(io_buf.data(), io_buf.size());
+                if (n == 0) {
+                    erim::logs::append_event(
+                        proto, cfg.port, peer_ip, "UPLOAD " + pending_target
+                    );
+                    close_transfer(true, true);
+                    return;
+                }
+                if (n < 0) {
+                    close_transfer(true, false);
+                    return;
+                }
+                io_want = (size_t)n;
+                io_got  = 0u;
+                fs_ok   = 0;
+                const bool sent =
+                    erim::ftp_io::dispatch_file_then<
+                        erim::pool::FileTask::FileWrite>(
+                        erim::snapshot::FileIoReq{
+                            file_handle,
+                            nullptr,
+                            io_buf.data(),
+                            (uint64_t)io_want,
+                            io_offset,
+                            &io_got,
+                            &fs_ok,
+                            nullptr,
+                            0u
+                        },
+                        &on_stor_write,
+                        this
+                    );
+                if (!sent) close_transfer(true, false);
+            }
+
+            static void on_stor_write(void* raw) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                if (self->fs_ok == 0 || self->io_got != self->io_want) {
+                    self->close_transfer(true, false);
+                    return;
+                }
+                if (self->io_offset >= 0) {
+                    self->io_offset += (int64_t)self->io_want;
+                }
+                self->stor_recv_next();
+            }
+
+            // ── DELE / MKD / RMD / RNFR / RNTO Continuations ────────────────
+            static void on_dele_stat(void* raw) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                if (self->fs_ok == 0 || !self->fs_stat.is_regular) {
+                    self->ctrl.send_str("550 Could not delete file.\r\n");
+                    self->resume_loop();
+                    return;
+                }
+                self->fs_ok = 0;
+                const bool sent =
+                    erim::ftp_io::dispatch_file_then<
+                        erim::pool::FileTask::FileRemove>(
+                        erim::snapshot::FilePathReq{
+                            self->pending_path1.c_str(), &self->fs_ok, nullptr
+                        },
+                        &on_dele_remove,
+                        self
+                    );
+                if (!sent) {
+                    self->ctrl.send_str("550 Could not delete file.\r\n");
+                    self->resume_loop();
+                }
+            }
+
+            static void on_dele_remove(void* raw) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                if (self->fs_ok != 0) {
+                    erim::logs::append_event(
+                        self->proto,
+                        self->cfg.port,
+                        self->peer_ip,
+                        "DELETE " + self->pending_arg
+                    );
+                    self->ctrl.send_str("250 File deleted.\r\n");
+                }
+                else {
+                    self->ctrl.send_str("550 Could not delete file.\r\n");
+                }
+                self->resume_loop();
+            }
+
+            static void on_mkd_done(void* raw) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                if (self->fs_ok != 0) {
+                    self->ctrl.send_str(
+                        "257 \"" + self->pending_target + "\" created.\r\n"
+                    );
+                }
+                else {
+                    self->ctrl.send_str("550 Could not create directory.\r\n");
+                }
+                self->resume_loop();
+            }
+
+            static void on_rmd_stat(void* raw) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                if (self->fs_ok == 0 || !self->fs_stat.is_dir) {
+                    self->ctrl.send_str("550 Could not remove directory.\r\n");
+                    self->resume_loop();
+                    return;
+                }
+                self->fs_ok = 0;
+                const bool sent =
+                    erim::ftp_io::dispatch_file_then<
+                        erim::pool::FileTask::FileRemove>(
+                        erim::snapshot::FilePathReq{
+                            self->pending_path1.c_str(), &self->fs_ok, nullptr
+                        },
+                        &on_rmd_remove,
+                        self
+                    );
+                if (!sent) {
+                    self->ctrl.send_str("550 Could not remove directory.\r\n");
+                    self->resume_loop();
+                }
+            }
+
+            static void on_rmd_remove(void* raw) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                if (self->fs_ok != 0) {
+                    self->ctrl.send_str("250 Directory removed.\r\n");
+                }
+                else {
+                    self->ctrl.send_str("550 Could not remove directory.\r\n");
+                }
+                self->resume_loop();
+            }
+
+            static void on_rnfr_stat(
+                void* raw, std::optional<erim::vfs::VfsEntry> st
+            ) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                if (st) {
+                    self->s.rename_from_vpath = self->pending_target;
+                    self->ctrl.send_str("350 Ready for RNTO.\r\n");
+                }
+                else {
+                    self->ctrl.send_str("550 Source not found.\r\n");
+                }
+                self->resume_loop();
+            }
+
+            static void on_rnto_done(void* raw) noexcept {
+                auto* self = (FtpClientSession*)raw;
+                if (self->fs_ok != 0) {
+                    self->ctrl.send_str("250 Rename successful.\r\n");
+                }
+                else {
+                    self->ctrl.send_str("550 Rename failed.\r\n");
+                }
+                self->resume_loop();
+            }
+
+            // ── Main Command Loop (pauses & returns on any FILE_POOL op) ────
+            void resume_loop() noexcept {
+                auto& vfs = s.vfs;
+                std::string line;
+                while (!erim::proc::is_stop_requested()
+                       && ctrl.read_line(line)) {
+                    if (line.empty()) continue;
+
+                    size_t sp       = line.find(' ');
+                    std::string cmd = to_upper(
+                        sp == std::string::npos ? line : line.substr(0, sp)
+                    );
+                    std::string arg = (sp == std::string::npos)
+                                          ? std::string{}
+                                          : line.substr(sp + 1);
+
+                    if (cmd == "QUIT") {
+                        ctrl.send_str("221 Goodbye.\r\n");
                         break;
                     }
-                    continue;
-                }
-                if (cmd == "PBSZ") {
-                    if (!ctrl.is_tls()) {
-                        ctrl.send_str("503 AUTH TLS required first.\r\n");
-                    }
-                    else {
-                        ctrl.send_str("200 PBSZ=0\r\n");
-                    }
-                    continue;
-                }
-                if (cmd == "PROT") {
-                    std::string up = to_upper(arg);
-                    if (!ctrl.is_tls()) {
-                        ctrl.send_str("503 AUTH TLS required first.\r\n");
-                    }
-                    else if (up == "P") {
-                        s.prot_private = true;
-                        ctrl.send_str(
-                            "200 Protection level set to Private.\r\n"
-                        );
-                    }
-                    else if (up == "C") {
-                        s.prot_private = false;
-                        ctrl.send_str("200 Protection level set to Clear.\r\n");
-                    }
-                    else {
-                        ctrl.send_str("536 Unsupported protection level.\r\n");
-                    }
-                    continue;
-                }
-                if (cmd == "USER") {
-                    if (cfg.use_ftps && !ctrl.is_tls()) {
-                        ctrl.send_str(
-                            "530 FTPS requires AUTH TLS before login.\r\n"
-                        );
+                    if (cmd == "NOOP") {
+                        ctrl.send_str("200 OK.\r\n");
                         continue;
                     }
-                    s.pending_user  = arg;
-                    s.authenticated = false;
-                    ctrl.send_str("331 Password required.\r\n");
-                    continue;
-                }
-                if (cmd == "PASS") {
-                    if (cfg.use_ftps && !ctrl.is_tls()) {
-                        ctrl.send_str(
-                            "530 FTPS requires AUTH TLS before login.\r\n"
-                        );
+                    if (cmd == "SYST") {
+                        ctrl.send_str("215 UNIX Type: L8\r\n");
                         continue;
                     }
-                    auto auth = erim::auth::authenticate_password(
-                        cfg.users, s.pending_user, arg
-                    );
-                    erim::crypto::secure_wipe(arg);
-                    erim::crypto::secure_wipe(line);
-                    if (auth.authenticated) {
-                        s.authenticated = true;
-                        s.vfs           = erim::vfs::ChrootVfs(
-                            cfg.root_dir, auth.allow_write
-                        );
-                        erim::logs::append_event(
-                            proto, cfg.port, peer_ip,
-                            "LOGIN OK user=" + auth.matched_label
-                                + (auth.allow_write ? " (rw)" : " (r)")
-                        );
-                        ctrl.send_str("230 Login successful.\r\n");
+                    if (cmd == "FEAT") {
+                        std::string feat =
+                            "211-Features:\r\n"
+                            " UTF8\r\n"
+                            " PASV\r\n"
+                            " EPSV\r\n"
+                            " SIZE\r\n"
+                            " MDTM\r\n"
+                            " REST STREAM\r\n"
+                            " MLST type*;size*;modify*;\r\n"
+                            " MLSD\r\n";
+                        if (cfg.use_ftps) {
+                            feat +=
+                                " AUTH TLS\r\n"
+                                " PBSZ\r\n"
+                                " PROT\r\n";
+                        }
+                        feat += "211 End\r\n";
+                        ctrl.send_str(feat);
+                        continue;
                     }
-                    else {
+                    if (cmd == "OPTS") {
+                        std::string up = to_upper(arg);
+                        if (up == "UTF8 ON" || up == "UTF-8 ON") {
+                            ctrl.send_str("200 UTF8 mode enabled.\r\n");
+                        }
+                        else {
+                            ctrl.send_str("200 OK.\r\n");
+                        }
+                        continue;
+                    }
+                    if (cmd == "AUTH") {
+                        std::string up = to_upper(arg);
+                        if (!cfg.use_ftps || !s.tls_ctx
+                            || !s.tls_ctx->is_ready()) {
+                            ctrl.send_str(
+                                "502 TLS not enabled on this server.\r\n"
+                            );
+                            continue;
+                        }
+                        if (up != "TLS" && up != "SSL" && up != "TLS-C") {
+                            ctrl.send_str("504 Unsupported AUTH mechanism.\r\n");
+                            continue;
+                        }
+                        if (ctrl.is_tls()) {
+                            ctrl.send_str("534 Already secured with TLS.\r\n");
+                            continue;
+                        }
+                        ctrl.send_str("234 Proceed with TLS negotiation.\r\n");
+                        std::string tls_err;
+                        if (!ctrl.upgrade_tls(*s.tls_ctx, tls_err)) {
+                            break;
+                        }
+                        continue;
+                    }
+                    if (cmd == "PBSZ") {
+                        if (!ctrl.is_tls()) {
+                            ctrl.send_str("503 AUTH TLS required first.\r\n");
+                        }
+                        else {
+                            ctrl.send_str("200 PBSZ=0\r\n");
+                        }
+                        continue;
+                    }
+                    if (cmd == "PROT") {
+                        std::string up = to_upper(arg);
+                        if (!ctrl.is_tls()) {
+                            ctrl.send_str("503 AUTH TLS required first.\r\n");
+                        }
+                        else if (up == "P") {
+                            s.prot_private = true;
+                            ctrl.send_str(
+                                "200 Protection level set to Private.\r\n"
+                            );
+                        }
+                        else if (up == "C") {
+                            s.prot_private = false;
+                            ctrl.send_str(
+                                "200 Protection level set to Clear.\r\n"
+                            );
+                        }
+                        else {
+                            ctrl.send_str("536 Unsupported protection level.\r\n");
+                        }
+                        continue;
+                    }
+                    if (cmd == "USER") {
+                        if (cfg.use_ftps && !ctrl.is_tls()) {
+                            ctrl.send_str(
+                                "530 FTPS requires AUTH TLS before login.\r\n"
+                            );
+                            continue;
+                        }
+                        s.pending_user  = arg;
                         s.authenticated = false;
-                        erim::logs::append_event(
-                            proto, cfg.port, peer_ip,
-                            "LOGIN FAIL user=" + s.pending_user
-                        );
-                        ctrl.send_str("530 Login incorrect.\r\n");
+                        ctrl.send_str("331 Password required.\r\n");
+                        continue;
                     }
-                    continue;
-                }
+                    if (cmd == "PASS") {
+                        if (cfg.use_ftps && !ctrl.is_tls()) {
+                            ctrl.send_str(
+                                "530 FTPS requires AUTH TLS before login.\r\n"
+                            );
+                            continue;
+                        }
+                        auto auth = erim::auth::authenticate_password(
+                            cfg.users, s.pending_user, arg
+                        );
+                        erim::crypto::secure_wipe(arg);
+                        erim::crypto::secure_wipe(line);
+                        if (auth.authenticated) {
+                            s.authenticated = true;
+                            s.vfs           = erim::vfs::ChrootVfs(
+                                cfg.root_dir, auth.allow_write
+                            );
+                            erim::logs::append_event(
+                                proto, cfg.port, peer_ip,
+                                "LOGIN OK user=" + auth.matched_label
+                                    + (auth.allow_write ? " (rw)" : " (r)")
+                            );
+                            ctrl.send_str("230 Login successful.\r\n");
+                        }
+                        else {
+                            s.authenticated = false;
+                            erim::logs::append_event(
+                                proto, cfg.port, peer_ip,
+                                "LOGIN FAIL user=" + s.pending_user
+                            );
+                            ctrl.send_str("530 Login incorrect.\r\n");
+                        }
+                        continue;
+                    }
 
-                if (!s.authenticated) {
-                    ctrl.send_str("530 Please login with USER and PASS.\r\n");
-                    continue;
-                }
+                    if (!s.authenticated) {
+                        ctrl.send_str("530 Please login with USER and PASS.\r\n");
+                        continue;
+                    }
 
-                if (cmd == "PWD" || cmd == "XPWD") {
-                    ctrl.send_str(
-                        "257 \"" + s.cwd + "\" is current directory.\r\n"
-                    );
-                }
-                else if (cmd == "TYPE") {
-                    ctrl.send_str("200 Type set to " + arg + ".\r\n");
-                }
-                else if (cmd == "CWD") {
-                    std::string target = vfs.normalize_virtual(s.cwd, arg);
-                    auto st            = vfs.stat(target);
-                    if (st && st->is_dir) {
-                        s.cwd = target;
+                    if (cmd == "PWD" || cmd == "XPWD") {
+                        ctrl.send_str(
+                            "257 \"" + s.cwd + "\" is current directory.\r\n"
+                        );
+                    }
+                    else if (cmd == "TYPE") {
+                        ctrl.send_str("200 Type set to " + arg + ".\r\n");
+                    }
+                    else if (cmd == "CWD") {
+                        pending_target = vfs.normalize_virtual(s.cwd, arg);
+                        vfs.stat_async(pending_target, &on_cwd_stat, this);
+                        return;
+                    }
+                    else if (cmd == "CDUP" || cmd == "XCUP") {
+                        s.cwd = vfs.normalize_virtual(s.cwd, "..");
                         ctrl.send_str(
                             "250 Directory changed to " + s.cwd + ".\r\n"
                         );
                     }
-                    else {
-                        ctrl.send_str("550 Directory not found.\r\n");
-                    }
-                }
-                else if (cmd == "CDUP" || cmd == "XCUP") {
-                    s.cwd = vfs.normalize_virtual(s.cwd, "..");
-                    ctrl.send_str(
-                        "250 Directory changed to " + s.cwd + ".\r\n"
-                    );
-                }
-                else if (cmd == "PASV") {
-                    s.close_pasv();
-                    s.has_active_port = false;
-                    s.pasv_listen =
-                        open_passive_listen_socket(cfg, *pasv_cursor);
-                    if (s.pasv_listen == erim::net::kInvalidSocket) {
-                        ctrl.send_str("425 Cannot open passive socket.\r\n");
-                        continue;
-                    }
-                    uint16_t p     = erim::net::get_socket_port(s.pasv_listen);
-                    std::string ip = s.local_ip;
-                    std::replace(ip.begin(), ip.end(), '.', ',');
-                    std::ostringstream oss;
-                    oss << "227 Entering Passive Mode (" << ip << ","
-                        << (p >> 8) << "," << (p & 0xFF) << ").\r\n";
-                    ctrl.send_str(oss.str());
-                }
-                else if (cmd == "EPSV") {
-                    s.close_pasv();
-                    s.has_active_port = false;
-                    s.pasv_listen =
-                        open_passive_listen_socket(cfg, *pasv_cursor);
-                    if (s.pasv_listen == erim::net::kInvalidSocket) {
-                        ctrl.send_str("425 Cannot open passive socket.\r\n");
-                        continue;
-                    }
-                    uint16_t p = erim::net::get_socket_port(s.pasv_listen);
-                    ctrl.send_str(
-                        "229 Entering Extended Passive Mode (|||"
-                        + std::to_string(p) + "|)\r\n"
-                    );
-                }
-                else if (cmd == "PORT") {
-                    int h1 = 0, h2 = 0, h3 = 0, h4 = 0, p1 = 0, p2 = 0;
-                    if (std::sscanf(
-                            arg.c_str(), "%d,%d,%d,%d,%d,%d", &h1, &h2, &h3,
-                            &h4, &p1, &p2
-                        )
-                        == 6) {
+                    else if (cmd == "PASV") {
                         s.close_pasv();
-                        s.active_host =
-                            std::to_string(h1) + "." + std::to_string(h2) + "."
-                            + std::to_string(h3) + "." + std::to_string(h4);
-                        s.active_port     = (uint16_t)((p1 << 8) | p2);
-                        s.has_active_port = true;
-                        ctrl.send_str("200 PORT command successful.\r\n");
-                    }
-                    else {
-                        ctrl.send_str("501 Syntax error in PORT.\r\n");
-                    }
-                }
-                else if (cmd == "LIST" || cmd == "NLST" || cmd == "MLSD") {
-                    // Strip common flags like "-la" from LIST
-                    std::string target_arg = arg;
-                    if (!target_arg.empty() && target_arg.front() == '-') {
-                        auto sp2   = target_arg.find(' ');
-                        target_arg = (sp2 == std::string::npos)
-                                         ? ""
-                                         : target_arg.substr(sp2 + 1);
-                    }
-                    std::string target =
-                        target_arg.empty()
-                            ? s.cwd
-                            : vfs.normalize_virtual(s.cwd, target_arg);
-
-                    std::string err;
-                    ctrl.send_str(
-                        "150 Opening data connection for directory list.\r\n"
-                    );
-                    auto data_ch = s.open_data_channel(err);
-                    if (!data_ch) {
-                        ctrl.send_str("425 " + err + ".\r\n");
-                        continue;
-                    }
-
-                    auto entries = vfs.list_dir(target);
-                    std::string payload;
-                    for (const auto& e : entries) {
-                        if (cmd == "NLST") {
-                            payload += e.name + "\r\n";
+                        s.has_active_port = false;
+                        s.pasv_listen =
+                            open_passive_listen_socket(cfg, *pasv_cursor);
+                        if (s.pasv_listen == erim::net::kInvalidSocket) {
+                            ctrl.send_str("425 Cannot open passive socket.\r\n");
+                            continue;
                         }
-                        else if (cmd == "MLSD") {
-                            payload +=
-                                erim::vfs::ChrootVfs::format_mlsd_line(e);
+                        uint16_t p     = erim::net::get_socket_port(s.pasv_listen);
+                        std::string ip = s.local_ip;
+                        std::replace(ip.begin(), ip.end(), '.', ',');
+                        std::ostringstream oss;
+                        oss << "227 Entering Passive Mode (" << ip << ","
+                            << (p >> 8) << "," << (p & 0xFF) << ").\r\n";
+                        ctrl.send_str(oss.str());
+                    }
+                    else if (cmd == "EPSV") {
+                        s.close_pasv();
+                        s.has_active_port = false;
+                        s.pasv_listen =
+                            open_passive_listen_socket(cfg, *pasv_cursor);
+                        if (s.pasv_listen == erim::net::kInvalidSocket) {
+                            ctrl.send_str("425 Cannot open passive socket.\r\n");
+                            continue;
+                        }
+                        uint16_t p = erim::net::get_socket_port(s.pasv_listen);
+                        ctrl.send_str(
+                            "229 Entering Extended Passive Mode (|||"
+                            + std::to_string(p) + "|)\r\n"
+                        );
+                    }
+                    else if (cmd == "PORT") {
+                        int h1 = 0, h2 = 0, h3 = 0, h4 = 0, p1 = 0, p2 = 0;
+                        if (std::sscanf(
+                                arg.c_str(), "%d,%d,%d,%d,%d,%d", &h1, &h2,
+                                &h3, &h4, &p1, &p2
+                            )
+                            == 6) {
+                            s.close_pasv();
+                            s.active_host =
+                                std::to_string(h1) + "." + std::to_string(h2)
+                                + "." + std::to_string(h3) + "."
+                                + std::to_string(h4);
+                            s.active_port     = (uint16_t)((p1 << 8) | p2);
+                            s.has_active_port = true;
+                            ctrl.send_str("200 PORT command successful.\r\n");
                         }
                         else {
-                            payload +=
-                                erim::vfs::ChrootVfs::format_unix_ls_line(e);
+                            ctrl.send_str("501 Syntax error in PORT.\r\n");
                         }
                     }
-                    data_ch->send_str(payload);
-                    data_ch->close();
-                    ctrl.send_str("226 Transfer complete.\r\n");
-                }
-                else if (cmd == "MLST") {
-                    std::string target =
-                        arg.empty() ? s.cwd : vfs.normalize_virtual(s.cwd, arg);
-                    auto st = vfs.stat(target);
-                    if (!st) {
-                        ctrl.send_str("550 Not found.\r\n");
-                    }
-                    else {
-                        ctrl.send_str(
-                            "250-Listing " + target + "\r\n "
-                            + erim::vfs::ChrootVfs::format_mlsd_line(*st)
-                            + "250 End\r\n"
-                        );
-                    }
-                }
-                else if (cmd == "SIZE") {
-                    std::string target = vfs.normalize_virtual(s.cwd, arg);
-                    auto st            = vfs.stat(target);
-                    if (st && !st->is_dir) {
-                        ctrl.send_str(
-                            "213 " + std::to_string(st->size) + "\r\n"
-                        );
-                    }
-                    else {
-                        ctrl.send_str("550 File not found.\r\n");
-                    }
-                }
-                else if (cmd == "MDTM") {
-                    std::string target = vfs.normalize_virtual(s.cwd, arg);
-                    auto st            = vfs.stat(target);
-                    if (st) {
-                        ctrl.send_str(
-                            "213 "
-                            + erim::vfs::ChrootVfs::format_mdtm(st->mtime)
-                            + "\r\n"
-                        );
-                    }
-                    else {
-                        ctrl.send_str("550 File not found.\r\n");
-                    }
-                }
-                else if (cmd == "REST") {
-                    try {
-                        s.rest_offset = std::stoull(arg);
-                        ctrl.send_str(
-                            "350 Restarting at " + std::to_string(s.rest_offset)
-                            + ".\r\n"
-                        );
-                    } catch (...) {
-                        ctrl.send_str("501 Invalid REST offset.\r\n");
-                    }
-                }
-                else if (cmd == "RETR") {
-                    std::string target = vfs.normalize_virtual(s.cwd, arg);
-                    auto hp            = vfs.resolve_host(target);
-                    erim::snapshot::FsStat st{};
-                    const std::string hp_s = hp ? hp->string() : std::string{};
-                    if (!hp || !erim::ftp_io::file_stat(hp_s.c_str(), &st)
-                        || !st.is_regular) {
-                        ctrl.send_str("550 File not found.\r\n");
-                        continue;
-                    }
-                    void* fin = erim::ftp_io::file_open(
-                        hp_s.c_str(), erim::snapshot::kFsOpenRead
-                    );
-                    if (!fin) {
-                        ctrl.send_str("550 Cannot open file.\r\n");
-                        continue;
-                    }
-                    int64_t read_off = (s.rest_offset > 0) ? (int64_t)s.rest_offset : 0;
-                    s.rest_offset = 0;
+                    else if (cmd == "LIST" || cmd == "NLST" || cmd == "MLSD") {
+                        std::string target_arg = arg;
+                        if (!target_arg.empty() && target_arg.front() == '-') {
+                            auto sp2   = target_arg.find(' ');
+                            target_arg = (sp2 == std::string::npos)
+                                             ? ""
+                                             : target_arg.substr(sp2 + 1);
+                        }
+                        pending_target =
+                            target_arg.empty()
+                                ? s.cwd
+                                : vfs.normalize_virtual(s.cwd, target_arg);
+                        pending_cmd = cmd;
 
-                    ctrl.send_str(
-                        "150 Opening binary mode data connection.\r\n"
-                    );
-                    std::string err;
-                    auto data_ch = s.open_data_channel(err);
-                    if (!data_ch) {
-                        erim::ftp_io::file_close_async(fin);
-                        ctrl.send_str("425 " + err + ".\r\n");
-                        continue;
-                    }
-
-                    std::vector<char> buf(65536);
-                    bool ok = true;
-                    for (;;) {
-                        const size_t got = erim::ftp_io::file_read(
-                            fin, buf.data(), buf.size(), read_off
+                        std::string err;
+                        ctrl.send_str(
+                            "150 Opening data connection for directory list.\r\n"
                         );
-                        if (got == 0u) break;
-                        read_off += (int64_t)got;
-                        if (!data_ch->send_all(buf.data(), got)) {
-                            ok = false;
-                            break;
+                        data_ch = s.open_data_channel(err);
+                        if (!data_ch) {
+                            ctrl.send_str("425 " + err + ".\r\n");
+                            continue;
+                        }
+                        vfs.list_dir_async(pending_target, &on_list_dir, this);
+                        return;
+                    }
+                    else if (cmd == "MLST") {
+                        pending_target =
+                            arg.empty() ? s.cwd
+                                        : vfs.normalize_virtual(s.cwd, arg);
+                        vfs.stat_async(pending_target, &on_mlst_stat, this);
+                        return;
+                    }
+                    else if (cmd == "SIZE") {
+                        pending_target = vfs.normalize_virtual(s.cwd, arg);
+                        vfs.stat_async(pending_target, &on_size_stat, this);
+                        return;
+                    }
+                    else if (cmd == "MDTM") {
+                        pending_target = vfs.normalize_virtual(s.cwd, arg);
+                        vfs.stat_async(pending_target, &on_mdtm_stat, this);
+                        return;
+                    }
+                    else if (cmd == "REST") {
+                        try {
+                            s.rest_offset = std::stoull(arg);
+                            ctrl.send_str(
+                                "350 Restarting at "
+                                + std::to_string(s.rest_offset) + ".\r\n"
+                            );
+                        } catch (...) {
+                            ctrl.send_str("501 Invalid REST offset.\r\n");
                         }
                     }
-                    erim::ftp_io::file_close_async(fin);
-                    data_ch->close();
-                    if (ok) {
-                        erim::logs::append_event(
-                            proto, cfg.port, peer_ip, "DOWNLOAD " + target
-                        );
+                    else if (cmd == "RETR") {
+                        pending_target = vfs.normalize_virtual(s.cwd, arg);
+                        auto hp        = vfs.resolve_host(pending_target);
+                        if (!hp) {
+                            ctrl.send_str("550 File not found.\r\n");
+                            continue;
+                        }
+                        pending_path1 = hp->string();
+                        fs_stat       = erim::snapshot::FsStat{};
+                        fs_ok         = 0;
+                        const bool sent =
+                            erim::ftp_io::dispatch_file_then<
+                                erim::pool::FileTask::FileStat>(
+                                erim::snapshot::FileStatReq{
+                                    pending_path1.c_str(),
+                                    &fs_stat,
+                                    &fs_ok,
+                                    nullptr
+                                },
+                                &on_retr_stat,
+                                this
+                            );
+                        if (sent) return;
+                        ctrl.send_str("550 File not found.\r\n");
                     }
-                    ctrl.send_str(
-                        ok ? "226 Transfer complete.\r\n"
-                           : "426 Transfer aborted.\r\n"
-                    );
-                }
-                else if (cmd == "STOR" || cmd == "APPE") {
-                    if (!vfs.can_write()) {
-                        ctrl.send_str(
-                            "550 Permission denied (read-only mode).\r\n"
-                        );
-                        continue;
-                    }
-                    std::string target = vfs.normalize_virtual(s.cwd, arg);
-                    auto hp            = vfs.resolve_host(target);
-                    if (!hp) {
-                        ctrl.send_str("550 Invalid path.\r\n");
-                        continue;
-                    }
-                    const std::string hp_s = hp->string();
-                    const uint32_t mode =
-                        (cmd == "APPE") ? erim::snapshot::kFsOpenAppend
-                                        : erim::snapshot::kFsOpenWriteTrunc;
-                    void* fout = erim::ftp_io::file_open(hp_s.c_str(), mode);
-                    if (!fout) {
+                    else if (cmd == "STOR" || cmd == "APPE") {
+                        if (!vfs.can_write()) {
+                            ctrl.send_str(
+                                "550 Permission denied (read-only mode).\r\n"
+                            );
+                            continue;
+                        }
+                        pending_target = vfs.normalize_virtual(s.cwd, arg);
+                        auto hp        = vfs.resolve_host(pending_target);
+                        if (!hp) {
+                            ctrl.send_str("550 Invalid path.\r\n");
+                            continue;
+                        }
+                        pending_cmd   = cmd;
+                        pending_path1 = hp->string();
+                        const uint32_t mode =
+                            (cmd == "APPE") ? erim::snapshot::kFsOpenAppend
+                                            : erim::snapshot::kFsOpenWriteTrunc;
+                        file_handle = nullptr;
+                        fs_ok       = 0;
+                        const bool sent =
+                            erim::ftp_io::dispatch_file_then<
+                                erim::pool::FileTask::FileOpen>(
+                                erim::snapshot::FileOpenReq{
+                                    pending_path1.c_str(),
+                                    &file_handle,
+                                    &fs_ok,
+                                    nullptr,
+                                    mode
+                                },
+                                &on_stor_open,
+                                this
+                            );
+                        if (sent) return;
                         ctrl.send_str("550 Cannot open file for writing.\r\n");
-                        continue;
                     }
-
-                    ctrl.send_str("150 Ok to send data.\r\n");
-                    std::string err;
-                    auto data_ch = s.open_data_channel(err);
-                    if (!data_ch) {
-                        erim::ftp_io::file_close_async(fout);
-                        ctrl.send_str("425 " + err + ".\r\n");
-                        continue;
-                    }
-
-                    std::vector<char> buf(65536);
-                    bool ok = true;
-                    int64_t write_off = (cmd == "APPE") ? -1 : 0;
-                    while (true) {
-                        int64_t n = data_ch->recv_some(buf.data(), buf.size());
-                        if (n == 0) break;
-                        if (n < 0) {
-                            ok = false;
-                            break;
+                    else if (cmd == "DELE") {
+                        if (!vfs.can_write()) {
+                            ctrl.send_str(
+                                "550 Permission denied (read-only mode).\r\n"
+                            );
+                            continue;
                         }
-                        if (erim::ftp_io::file_write(
-                                fout, buf.data(), (size_t)n, write_off
-                            )
-                            != (size_t)n) {
-                            ok = false;
-                            break;
+                        auto hp = vfs.resolve_host(
+                            vfs.normalize_virtual(s.cwd, arg)
+                        );
+                        if (!hp) {
+                            ctrl.send_str("550 Could not delete file.\r\n");
+                            continue;
                         }
-                        if (write_off >= 0) write_off += n;
-                    }
-                    erim::ftp_io::file_close_async(fout);
-                    data_ch->close();
-                    if (ok) {
-                        erim::logs::append_event(
-                            proto, cfg.port, peer_ip, "UPLOAD " + target
-                        );
-                    }
-                    ctrl.send_str(
-                        ok ? "226 Transfer complete.\r\n"
-                           : "426 Transfer aborted.\r\n"
-                    );
-                }
-                else if (cmd == "DELE") {
-                    if (!vfs.can_write()) {
-                        ctrl.send_str(
-                            "550 Permission denied (read-only mode).\r\n"
-                        );
-                        continue;
-                    }
-                    auto hp =
-                        vfs.resolve_host(vfs.normalize_virtual(s.cwd, arg));
-                    erim::snapshot::FsStat st{};
-                    const std::string hp_s = hp ? hp->string() : std::string{};
-                    if (hp && erim::ftp_io::file_stat(hp_s.c_str(), &st)
-                        && st.is_regular
-                        && erim::ftp_io::file_remove(hp_s.c_str())) {
-                        erim::logs::append_event(
-                            proto, cfg.port, peer_ip, "DELETE " + arg
-                        );
-                        ctrl.send_str("250 File deleted.\r\n");
-                    }
-                    else {
+                        pending_arg   = arg;
+                        pending_path1 = hp->string();
+                        fs_stat       = erim::snapshot::FsStat{};
+                        fs_ok         = 0;
+                        const bool sent =
+                            erim::ftp_io::dispatch_file_then<
+                                erim::pool::FileTask::FileStat>(
+                                erim::snapshot::FileStatReq{
+                                    pending_path1.c_str(),
+                                    &fs_stat,
+                                    &fs_ok,
+                                    nullptr
+                                },
+                                &on_dele_stat,
+                                this
+                            );
+                        if (sent) return;
                         ctrl.send_str("550 Could not delete file.\r\n");
                     }
-                }
-                else if (cmd == "MKD" || cmd == "XMKD") {
-                    if (!vfs.can_write()) {
-                        ctrl.send_str(
-                            "550 Permission denied (read-only mode).\r\n"
-                        );
-                        continue;
-                    }
-                    std::string vt         = vfs.normalize_virtual(s.cwd, arg);
-                    auto hp                = vfs.resolve_host(vt);
-                    const std::string hp_s = hp ? hp->string() : std::string{};
-                    if (hp && erim::ftp_io::file_mkdir(hp_s.c_str(), false)) {
-                        ctrl.send_str("257 \"" + vt + "\" created.\r\n");
-                    }
-                    else {
+                    else if (cmd == "MKD" || cmd == "XMKD") {
+                        if (!vfs.can_write()) {
+                            ctrl.send_str(
+                                "550 Permission denied (read-only mode).\r\n"
+                            );
+                            continue;
+                        }
+                        pending_target = vfs.normalize_virtual(s.cwd, arg);
+                        auto hp        = vfs.resolve_host(pending_target);
+                        if (!hp) {
+                            ctrl.send_str("550 Could not create directory.\r\n");
+                            continue;
+                        }
+                        pending_path1 = hp->string();
+                        fs_ok         = 0;
+                        const bool sent =
+                            erim::ftp_io::dispatch_file_then<
+                                erim::pool::FileTask::FileMkdir>(
+                                erim::snapshot::FileMkdirReq{
+                                    pending_path1.c_str(), &fs_ok, nullptr, 0u
+                                },
+                                &on_mkd_done,
+                                this
+                            );
+                        if (sent) return;
                         ctrl.send_str("550 Could not create directory.\r\n");
                     }
-                }
-                else if (cmd == "RMD" || cmd == "XRMD") {
-                    if (!vfs.can_write()) {
-                        ctrl.send_str(
-                            "550 Permission denied (read-only mode).\r\n"
-                        );
-                        continue;
-                    }
-                    std::string vt = vfs.normalize_virtual(s.cwd, arg);
-                    auto hp        = vfs.resolve_host(vt);
-                    erim::snapshot::FsStat st{};
-                    const std::string hp_s = hp ? hp->string() : std::string{};
-                    if (vt != "/" && hp
-                        && erim::ftp_io::file_stat(hp_s.c_str(), &st)
-                        && st.is_dir
-                        && erim::ftp_io::file_remove(hp_s.c_str())) {
-                        ctrl.send_str("250 Directory removed.\r\n");
-                    }
-                    else {
+                    else if (cmd == "RMD" || cmd == "XRMD") {
+                        if (!vfs.can_write()) {
+                            ctrl.send_str(
+                                "550 Permission denied (read-only mode).\r\n"
+                            );
+                            continue;
+                        }
+                        pending_target = vfs.normalize_virtual(s.cwd, arg);
+                        auto hp        = vfs.resolve_host(pending_target);
+                        if (pending_target == "/" || !hp) {
+                            ctrl.send_str("550 Could not remove directory.\r\n");
+                            continue;
+                        }
+                        pending_path1 = hp->string();
+                        fs_stat       = erim::snapshot::FsStat{};
+                        fs_ok         = 0;
+                        const bool sent =
+                            erim::ftp_io::dispatch_file_then<
+                                erim::pool::FileTask::FileStat>(
+                                erim::snapshot::FileStatReq{
+                                    pending_path1.c_str(),
+                                    &fs_stat,
+                                    &fs_ok,
+                                    nullptr
+                                },
+                                &on_rmd_stat,
+                                this
+                            );
+                        if (sent) return;
                         ctrl.send_str("550 Could not remove directory.\r\n");
                     }
-                }
-                else if (cmd == "RNFR") {
-                    if (!vfs.can_write()) {
-                        ctrl.send_str(
-                            "550 Permission denied (read-only mode).\r\n"
-                        );
-                        continue;
+                    else if (cmd == "RNFR") {
+                        if (!vfs.can_write()) {
+                            ctrl.send_str(
+                                "550 Permission denied (read-only mode).\r\n"
+                            );
+                            continue;
+                        }
+                        pending_target = vfs.normalize_virtual(s.cwd, arg);
+                        vfs.stat_async(pending_target, &on_rnfr_stat, this);
+                        return;
                     }
-                    std::string vt = vfs.normalize_virtual(s.cwd, arg);
-                    if (vfs.stat(vt)) {
-                        s.rename_from_vpath = vt;
-                        ctrl.send_str("350 Ready for RNTO.\r\n");
+                    else if (cmd == "RNTO") {
+                        if (!vfs.can_write() || s.rename_from_vpath.empty()) {
+                            ctrl.send_str("503 Bad sequence of commands.\r\n");
+                            continue;
+                        }
+                        auto from_hp = vfs.resolve_host(s.rename_from_vpath);
+                        auto to_hp =
+                            vfs.resolve_host(vfs.normalize_virtual(s.cwd, arg));
+                        s.rename_from_vpath.clear();
+                        if (!from_hp || !to_hp) {
+                            ctrl.send_str("550 Rename failed.\r\n");
+                            continue;
+                        }
+                        pending_path1 = from_hp->string();
+                        pending_path2 = to_hp->string();
+                        fs_ok         = 0;
+                        const bool sent =
+                            erim::ftp_io::dispatch_file_then<
+                                erim::pool::FileTask::FileRename>(
+                                erim::snapshot::FileTwoPathReq{
+                                    pending_path1.c_str(),
+                                    pending_path2.c_str(),
+                                    &fs_ok,
+                                    nullptr,
+                                    1u
+                                },
+                                &on_rnto_done,
+                                this
+                            );
+                        if (sent) return;
+                        ctrl.send_str("550 Rename failed.\r\n");
                     }
                     else {
-                        ctrl.send_str("550 Source not found.\r\n");
+                        ctrl.send_str("502 Command not implemented.\r\n");
                     }
                 }
-                else if (cmd == "RNTO") {
-                    if (!vfs.can_write() || s.rename_from_vpath.empty()) {
-                        ctrl.send_str("503 Bad sequence of commands.\r\n");
-                        continue;
-                    }
-                    auto from_hp = vfs.resolve_host(s.rename_from_vpath);
-                    auto to_hp =
-                        vfs.resolve_host(vfs.normalize_virtual(s.cwd, arg));
-                    s.rename_from_vpath.clear();
-                    if (from_hp && to_hp
-                        && erim::ftp_io::file_rename(
-                            from_hp->string().c_str(), to_hp->string().c_str()
-                        )) {
-                        ctrl.send_str("250 Rename successful.\r\n");
-                        continue;
-                    }
-                    ctrl.send_str("550 Rename failed.\r\n");
-                }
-                else {
-                    ctrl.send_str("502 Command not implemented.\r\n");
-                }
+                delete this;
             }
-        }
+        };
     }  // namespace
 
     int run_ftp_server(
@@ -811,57 +1193,29 @@ namespace erim::server
         if (on_ready) on_ready(true, "");
 
         auto pasv_cursor = std::make_shared<std::atomic<uint32_t>>(0u);
+        (void)erim::ftp_io::ensure_ftp_pool(1u);
 
-        using CfgPtr = decltype(&cfg);
-        using TlsPtr = decltype(tls_ctx.get());
-        struct FtpClientJob {
-            erim::net::SocketHandle cfd;
-            std::string peer_ip;
-            CfgPtr cfg;
-            TlsPtr tls_ptr;
-            std::shared_ptr<std::atomic<uint32_t>> pasv_cursor;
-            erim::pool::Ticket::Routine<3, 1, 0> run_routine{};
-
-            static erim::pool::jump<0> run_thunk(void* ctx) noexcept {
-                auto* job = (FtpClientJob*)ctx;
-                handle_ftp_client(
-                    job->cfd, job->peer_ip, *job->cfg, job->tls_ptr,
-                    job->pasv_cursor
-                );
-                delete job;
-                return erim::pool::jump<0>::Success;
-            }
-        };
-
-        const erim::pool::PoolId ftp_pool = erim::ftp_io::ensure_ftp_pool(1u);
         while (!erim::proc::is_stop_requested()) {
             std::string peer_ip;
             erim::net::SocketHandle cfd =
                 erim::net::accept_with_timeout(listen_fd, 250, &peer_ip);
             if (cfd == erim::net::kInvalidSocket) continue;
 
-            auto* job = new (std::nothrow)
-                FtpClientJob{cfd,           std::move(peer_ip), &cfg,
-                             tls_ctx.get(), pasv_cursor,        {}};
-            if (!job) {
+            auto* sess = new (std::nothrow) FtpClientSession(
+                cfd, std::move(peer_ip), cfg, tls_ctx.get(), pasv_cursor
+            );
+            if (!sess) {
                 erim::net::close_socket(cfd);
                 continue;
             }
-            erim::pool::pool(ftp_pool).add_threads(1u);
-            job->run_routine[0]           = erim::pool::Ticket{};
-            job->run_routine[0].value.ptr = (void*)job;
-            job->run_routine[1]           = erim::pool::Ticket{
-                          .head = erim::pool::Ticket::Head::make(
-                    erim::pool::ServiceId::DeviceCall, 0u, ftp_pool
-                ),
-                          .idx   = 1u,
-                          .value = {.ptr = (void*)&FtpClientJob::run_thunk}
-            };
-            job->run_routine[2] = erim::pool::Ticket{};
-            job->run_routine.store(ftp_pool);
+            if (!erim::ftp_io::dispatch_client_job(
+                    &FtpClientSession::start_thunk, sess
+                )) {
+                delete sess;
+            }
         }
 
         erim::net::close_socket(listen_fd);
         return 0;
     }
-}
+}  // namespace erim::server

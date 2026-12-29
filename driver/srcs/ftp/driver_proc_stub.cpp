@@ -40,7 +40,7 @@ namespace erim::proc
                     base = std::filesystem::path(".") / "erim-ftp";
             }
         }
-        (void)erim::ftp_io::file_mkdir(base.string().c_str(), true);
+        erim::ftp_io::file_mkdir_async(base.string(), true);
         return base;
     }
 

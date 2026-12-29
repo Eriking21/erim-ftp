@@ -34,10 +34,18 @@ namespace erim::vfs
         [[nodiscard]] std::optional<std::filesystem::path>
         resolve_host(std::string_view vpath) const;
 
-        [[nodiscard]] std::optional<VfsEntry>
-        stat(std::string_view vpath) const;
-        [[nodiscard]] std::vector<VfsEntry>
-        list_dir(std::string_view vpath) const;
+        // Pure-Ticket async Routine operations (FILE_POOL -> ftp_pool callback)
+        void stat_async(
+            std::string_view vpath,
+            void (*cb)(void*, std::optional<VfsEntry>) noexcept,
+            void* ctx
+        ) const noexcept;
+
+        void list_dir_async(
+            std::string_view vpath,
+            void (*cb)(void*, std::vector<VfsEntry>) noexcept,
+            void* ctx
+        ) const noexcept;
 
         [[nodiscard]] static std::string format_unix_ls_line(const VfsEntry& e);
         [[nodiscard]] static std::string format_mlsd_line(const VfsEntry& e);
@@ -47,4 +55,4 @@ namespace erim::vfs
         std::filesystem::path m_root;
         bool m_allow_write{false};
     };
-}
+}  // namespace erim::vfs

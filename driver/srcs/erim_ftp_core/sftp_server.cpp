@@ -10,12 +10,11 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <memory>
+#include <new>
 #include <string>
 #include <unordered_map>
 #include <vector>
-#include "snapshot.hpp"
 
 namespace erim::server
 {
@@ -214,28 +213,22 @@ namespace erim::server
             erim::crypto::Key32 pub{};
         };
 
-        HostKeyPair load_or_create_host_key() {
+        HostKeyPair make_host_key_from_seed(const uint8_t* seed_32) {
             HostKeyPair kp{};
-            const std::string key_path =
-                (erim::proc::get_state_directory() / "host_ed25519.seed")
-                    .string();
-
-            uint8_t* raw   = nullptr;
-            size_t raw_len = 0u;
-            if (erim::ftp_io::file_read_all(key_path.c_str(), &raw, &raw_len)
-                && raw_len >= 32u) {
-                std::memcpy(kp.seed.data(), raw, 32u);
-                erim::snapshot::fs_free_buf(raw);
+            if (seed_32) {
+                std::memcpy(kp.seed.data(), seed_32, 32u);
                 kp.pub = erim::crypto::ed25519_public_key(kp.seed);
                 return kp;
             }
-            if (raw) erim::snapshot::fs_free_buf(raw);
-
             erim::crypto::random_bytes(kp.seed.data(), 32);
             kp.pub = erim::crypto::ed25519_public_key(kp.seed);
 
-            (void)erim::ftp_io::file_write_atomic(
-                key_path.c_str(), kp.seed.data(), 32u
+            const std::string key_path =
+                (erim::proc::get_state_directory() / "host_ed25519.seed")
+                    .string();
+            erim::ftp_io::file_write_atomic_async(
+                key_path,
+                std::string((const char*)kp.seed.data(), kp.seed.size())
             );
             return kp;
         }
@@ -267,61 +260,54 @@ namespace erim::server
             return out;
         }
 
-        // Loads authorized ssh-ed25519 32-byte public keys from:
-        //   %LOCALAPPDATA%\erim-ftp\authorized_keys and ~/.ssh/authorized_keys
-        std::vector<erim::crypto::Key32> load_authorized_ed25519_keys() {
-            std::vector<erim::crypto::Key32> keys;
-            std::vector<std::filesystem::path> paths;
+        std::vector<std::string> authorized_keys_paths() {
+            std::vector<std::string> paths;
             paths.push_back(
-                erim::proc::get_state_directory() / "authorized_keys"
+                (erim::proc::get_state_directory() / "authorized_keys").string()
             );
             std::string home = erim::proc::get_env_var("USERPROFILE");
             if (home.empty()) home = erim::proc::get_env_var("HOME");
             if (!home.empty()) {
                 paths.push_back(
-                    std::filesystem::path(home) / ".ssh" / "authorized_keys"
+                    (std::filesystem::path(home) / ".ssh" / "authorized_keys")
+                        .string()
                 );
             }
+            return paths;
+        }
 
-            for (const auto& p : paths) {
-                uint8_t* raw         = nullptr;
-                size_t raw_len       = 0u;
-                const std::string ps = p.string();
-                if (!erim::ftp_io::file_read_all(ps.c_str(), &raw, &raw_len))
-                    continue;
-                std::string_view sv((const char*)raw, raw_len);
-                size_t pos = 0u;
-                while (pos < sv.size()) {
-                    size_t nl = sv.find('\n', pos);
-                    if (nl == std::string_view::npos) nl = sv.size();
-                    std::string line(sv.substr(pos, nl - pos));
-                    pos = nl + 1u;
-                    if (line.empty() || line[0] == '#') continue;
-                    size_t sp1 = line.find(' ');
-                    if (sp1 == std::string::npos) continue;
-                    std::string_view type(line.data(), sp1);
-                    if (type != "ssh-ed25519") continue;
-                    size_t start = line.find_first_not_of(' ', sp1);
-                    if (start == std::string::npos) continue;
-                    size_t end = line.find_first_of(" \r\n\t", start);
-                    std::string_view b64 =
-                        (end == std::string::npos)
-                            ? std::string_view(line).substr(start)
-                            : std::string_view(line).substr(start, end - start);
-                    auto blob = base64_decode(b64);
-                    ByteReader br(blob.data(), blob.size());
-                    std::string ktype;
-                    std::vector<uint8_t> kbytes;
-                    if (br.get_str(ktype) && ktype == "ssh-ed25519"
-                        && br.get_bytes(kbytes) && kbytes.size() == 32) {
-                        erim::crypto::Key32 k{};
-                        std::memcpy(k.data(), kbytes.data(), 32);
-                        keys.push_back(k);
-                    }
+        void parse_authorized_ed25519_buffer(
+            std::string_view sv, std::vector<erim::crypto::Key32>& keys
+        ) {
+            size_t pos = 0u;
+            while (pos < sv.size()) {
+                size_t nl = sv.find('\n', pos);
+                if (nl == std::string_view::npos) nl = sv.size();
+                std::string line(sv.substr(pos, nl - pos));
+                pos = nl + 1u;
+                if (line.empty() || line[0] == '#') continue;
+                size_t sp1 = line.find(' ');
+                if (sp1 == std::string::npos) continue;
+                std::string_view type(line.data(), sp1);
+                if (type != "ssh-ed25519") continue;
+                size_t start = line.find_first_not_of(' ', sp1);
+                if (start == std::string::npos) continue;
+                size_t end = line.find_first_of(" \r\n\t", start);
+                std::string_view b64 =
+                    (end == std::string::npos)
+                        ? std::string_view(line).substr(start)
+                        : std::string_view(line).substr(start, end - start);
+                auto blob = base64_decode(b64);
+                ByteReader br(blob.data(), blob.size());
+                std::string ktype;
+                std::vector<uint8_t> kbytes;
+                if (br.get_str(ktype) && ktype == "ssh-ed25519"
+                    && br.get_bytes(kbytes) && kbytes.size() == 32) {
+                    erim::crypto::Key32 k{};
+                    std::memcpy(k.data(), kbytes.data(), 32);
+                    keys.push_back(k);
                 }
-                erim::snapshot::fs_free_buf(raw);
             }
-            return keys;
         }
 
         bool is_key_authorized(
@@ -519,47 +505,82 @@ namespace erim::server
             std::unique_ptr<void, FsCloser> file;
         };
 
-        class SftpSession final {
-           public:
-            explicit SftpSession(const erim::vfs::ChrootVfs& vfs)
-                : m_vfs(vfs) {}
+        // Pure-Ticket Async Continuation SSH + SFTP v3 Client Session
+        // Zero waiting on FILE_POOL; chains ServiceId::File -> ftp_pool callback.
+        struct SftpClientSession {
+            erim::net::SocketHandle cfd;
+            std::string peer_ip;
+            const ServerConfig& cfg;
+            HostKeyPair host_key;
+            SshTransport ssh;
+            erim::vfs::ChrootVfs vfs;
 
-            std::vector<uint8_t> feed(std::span<const uint8_t> incoming) {
-                m_rx.insert(m_rx.end(), incoming.begin(), incoming.end());
-                std::vector<uint8_t> responses;
+            // Preloaded authorized_keys state
+            std::vector<std::string> auth_paths;
+            size_t auth_path_idx{0u};
+            uint8_t* auth_raw{nullptr};
+            size_t auth_raw_len{0u};
+            int32_t auth_ok{0};
+            std::vector<erim::crypto::Key32> authorized_keys;
 
-                while (m_rx.size() >= 4) {
-                    uint32_t len = ((uint32_t)(m_rx[0]) << 24)
-                                   | ((uint32_t)(m_rx[1]) << 16)
-                                   | ((uint32_t)(m_rx[2]) << 8)
-                                   | (uint32_t)(m_rx[3]);
-                    if (len == 0 || len > 512000u) {
-                        m_rx.clear();
+            // SSH session state
+            erim::crypto::Hash256 exchange_h{};
+            bool authed{false};
+            bool channel_open{false};
+            bool sftp_active{false};
+            bool has_wildcard_pass{false};
+            uint32_t client_chan_id{0u};
+            uint32_t rx_consumed{0u};
+
+            // SFTP state
+            std::vector<uint8_t> m_rx;
+            uint64_t m_next_handle{0u};
+            std::unordered_map<std::string, OpenHandle> m_handles;
+
+            // Pending async SFTP operation state
+            uint32_t pending_req_id{0u};
+            uint32_t pending_pflags{0u};
+            bool pending_wants_write{false};
+            std::string pending_norm;
+            std::string pending_path1;
+            std::string pending_path2;
+            const char* pending_fail_msg{"Operation failed"};
+            erim::snapshot::FsStat fs_stat{};
+            int32_t fs_ok{0};
+            void* fs_handle{nullptr};
+            size_t fs_io_bytes{0u};
+            std::vector<char> fs_read_buf;
+            std::vector<uint8_t> fs_write_buf;
+
+            SftpClientSession(
+                erim::net::SocketHandle fd,
+                std::string pip,
+                const ServerConfig& c,
+                HostKeyPair hk
+            )
+                : cfd(fd),
+                  peer_ip(std::move(pip)),
+                  cfg(c),
+                  host_key(hk),
+                  ssh(fd),
+                  vfs(c.root_dir, false) {
+                for (const auto& rule : cfg.users) {
+                    if (rule.is_wildcard_pass()) {
+                        has_wildcard_pass = true;
                         break;
                     }
-                    if (m_rx.size() < 4u + len) break;
-
-                    ByteReader r(m_rx.data() + 4, len);
-                    auto resp = handle_packet(r);
-                    m_rx.erase(
-                        m_rx.begin(), m_rx.begin() + (ptrdiff_t)(4u + len)
-                    );
-
-                    if (!resp.empty()) {
-                        ByteWriter framed;
-                        framed.put_u32((uint32_t)(resp.size()));
-                        framed.put_raw(resp.data(), resp.size());
-                        responses.insert(
-                            responses.end(), framed.data().begin(),
-                            framed.data().end()
-                        );
-                    }
                 }
-                return responses;
             }
 
-           private:
-            std::vector<uint8_t>
+            ~SftpClientSession() {
+                m_handles.clear();
+                if (cfd != erim::net::kInvalidSocket) {
+                    erim::net::close_socket(cfd);
+                    cfd = erim::net::kInvalidSocket;
+                }
+            }
+
+            static std::vector<uint8_t>
             make_status(uint32_t id, uint32_t code, std::string_view msg) {
                 ByteWriter w;
                 w.put_u8(SSH_FXP_STATUS);
@@ -576,624 +597,8 @@ namespace erim::server
                 return key;
             }
 
-            std::vector<uint8_t> handle_packet(ByteReader& r) {
-                uint8_t type = 0;
-                if (!r.get_u8(type)) return {};
-
-                if (type == SSH_FXP_INIT) {
-                    uint32_t client_ver = 3;
-                    r.get_u32(client_ver);
-                    ByteWriter w;
-                    w.put_u8(SSH_FXP_VERSION);
-                    w.put_u32(3);
-                    return w.data();
-                }
-
-                uint32_t req_id = 0;
-                if (!r.get_u32(req_id)) return {};
-
-                if (type == SSH_FXP_REALPATH) {
-                    std::string p;
-                    if (!r.get_str(p))
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Bad packet"
-                        );
-                    std::string norm = m_vfs.normalize_virtual("/", p);
-                    auto st          = m_vfs.stat(norm);
-                    erim::vfs::VfsEntry e =
-                        st.value_or(erim::vfs::VfsEntry{norm, true, 0, 0});
-
-                    ByteWriter w;
-                    w.put_u8(SSH_FXP_NAME);
-                    w.put_u32(req_id);
-                    w.put_u32(1);
-                    w.put_str(norm);
-                    w.put_str(norm);
-                    w.put_attrs(e);
-                    return w.data();
-                }
-
-                if (type == SSH_FXP_STAT || type == SSH_FXP_LSTAT) {
-                    std::string p;
-                    if (!r.get_str(p))
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Bad packet"
-                        );
-                    auto st = m_vfs.stat(m_vfs.normalize_virtual("/", p));
-                    if (!st)
-                        return make_status(
-                            req_id, SSH_FX_NO_SUCH_FILE, "No such file"
-                        );
-
-                    ByteWriter w;
-                    w.put_u8(SSH_FXP_ATTRS);
-                    w.put_u32(req_id);
-                    w.put_attrs(*st);
-                    return w.data();
-                }
-
-                if (type == SSH_FXP_FSTAT) {
-                    std::string hid;
-                    if (!r.get_str(hid))
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Bad packet"
-                        );
-                    auto it = m_handles.find(hid);
-                    if (it == m_handles.end()) {
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Invalid handle"
-                        );
-                    }
-                    auto st = m_vfs.stat(it->second.vpath);
-                    if (!st)
-                        return make_status(
-                            req_id, SSH_FX_NO_SUCH_FILE, "No such file"
-                        );
-                    ByteWriter w;
-                    w.put_u8(SSH_FXP_ATTRS);
-                    w.put_u32(req_id);
-                    w.put_attrs(*st);
-                    return w.data();
-                }
-
-                if (type == SSH_FXP_OPENDIR) {
-                    std::string p;
-                    if (!r.get_str(p))
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Bad packet"
-                        );
-                    std::string norm = m_vfs.normalize_virtual("/", p);
-                    auto st          = m_vfs.stat(norm);
-                    if (!st || !st->is_dir) {
-                        return make_status(
-                            req_id, SSH_FX_NO_SUCH_FILE, "Not a directory"
-                        );
-                    }
-                    OpenHandle oh;
-                    oh.is_dir      = true;
-                    oh.vpath       = norm;
-                    oh.dir_entries = m_vfs.list_dir(norm);
-                    oh.dir_index   = 0;
-
-                    ByteWriter w;
-                    w.put_u8(SSH_FXP_HANDLE);
-                    w.put_u32(req_id);
-                    w.put_str(alloc_handle(std::move(oh)));
-                    return w.data();
-                }
-
-                if (type == SSH_FXP_READDIR) {
-                    std::string hid;
-                    if (!r.get_str(hid))
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Bad packet"
-                        );
-                    auto it = m_handles.find(hid);
-                    if (it == m_handles.end() || !it->second.is_dir) {
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Invalid dir handle"
-                        );
-                    }
-                    auto& oh = it->second;
-                    if (oh.dir_index >= oh.dir_entries.size()) {
-                        return make_status(
-                            req_id, SSH_FX_EOF, "End of directory"
-                        );
-                    }
-
-                    size_t batch = std::min<size_t>(
-                        64, oh.dir_entries.size() - oh.dir_index
-                    );
-                    ByteWriter w;
-                    w.put_u8(SSH_FXP_NAME);
-                    w.put_u32(req_id);
-                    w.put_u32((uint32_t)(batch));
-                    for (size_t i = 0; i < batch; ++i) {
-                        const auto& e = oh.dir_entries[oh.dir_index++];
-                        std::string line =
-                            erim::vfs::ChrootVfs::format_unix_ls_line(e);
-                        while (!line.empty()
-                               && (line.back() == '\r'
-                                   || line.back() == '\n')) {
-                            line.pop_back();
-                        }
-                        w.put_str(e.name);
-                        w.put_str(line);
-                        w.put_attrs(e);
-                    }
-                    return w.data();
-                }
-
-                if (type == SSH_FXP_OPEN) {
-                    std::string p;
-                    uint32_t pflags = 0;
-                    if (!r.get_str(p) || !r.get_u32(pflags)) {
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Bad packet"
-                        );
-                    }
-                    bool wants_write =
-                        (pflags
-                         & (SSH_FXF_WRITE | SSH_FXF_APPEND | SSH_FXF_CREAT
-                            | SSH_FXF_TRUNC | SSH_FXF_EXCL))
-                        != 0;
-                    if (wants_write && !m_vfs.can_write()) {
-                        return make_status(
-                            req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode"
-                        );
-                    }
-
-                    std::string norm = m_vfs.normalize_virtual("/", p);
-                    auto hp          = m_vfs.resolve_host(norm);
-                    if (!hp)
-                        return make_status(
-                            req_id, SSH_FX_PERMISSION_DENIED, "Invalid path"
-                        );
-
-                    const std::string hp_s = path_to_utf8(*hp);
-                    erim::snapshot::FsStat st{};
-                    const bool exists =
-                        erim::ftp_io::file_stat(hp_s.c_str(), &st) && st.exists;
-                    if ((pflags & SSH_FXF_EXCL) && (pflags & SSH_FXF_CREAT)
-                        && exists) {
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "File already exists"
-                        );
-                    }
-                    if (!exists && !(pflags & SSH_FXF_CREAT)) {
-                        return make_status(
-                            req_id, SSH_FX_NO_SUCH_FILE, "No such file"
-                        );
-                    }
-
-                    uint32_t mode = erim::snapshot::kFsOpenRead;
-                    if (wants_write) {
-                        if (pflags & SSH_FXF_APPEND) {
-                            mode = erim::snapshot::kFsOpenAppend;
-                        }
-                        else if ((pflags & SSH_FXF_TRUNC) || !exists) {
-                            mode = erim::snapshot::kFsOpenWriteTrunc;
-                        }
-                        else {
-                            mode = erim::snapshot::kFsOpenReadWrite;
-                        }
-                    }
-
-                    void* fh = erim::ftp_io::file_open(hp_s.c_str(), mode);
-                    if (!fh) {
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Cannot open file"
-                        );
-                    }
-
-                    OpenHandle oh;
-                    oh.is_dir = false;
-                    oh.vpath  = norm;
-                    oh.file.reset(fh);
-
-                    ByteWriter w;
-                    w.put_u8(SSH_FXP_HANDLE);
-                    w.put_u32(req_id);
-                    w.put_str(alloc_handle(std::move(oh)));
-                    return w.data();
-                }
-
-                if (type == SSH_FXP_READ) {
-                    std::string hid;
-                    uint64_t offset = 0;
-                    uint32_t len    = 0;
-                    if (!r.get_str(hid) || !r.get_u64(offset)
-                        || !r.get_u32(len)) {
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Bad packet"
-                        );
-                    }
-                    auto it = m_handles.find(hid);
-                    if (it == m_handles.end() || it->second.is_dir
-                        || !it->second.file) {
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Invalid file handle"
-                        );
-                    }
-                    void* f = it->second.file.get();
-                    size_t to_read = std::min<size_t>(len, 32768u);
-                    std::vector<char> buf(to_read);
-                    const size_t got = erim::ftp_io::file_read(
-                        f, buf.data(), to_read, (int64_t)offset
-                    );
-                    if (got == 0u) {
-                        return make_status(req_id, SSH_FX_EOF, "EOF");
-                    }
-
-                    ByteWriter w;
-                    w.put_u8(SSH_FXP_DATA);
-                    w.put_u32(req_id);
-                    w.put_u32((uint32_t)got);
-                    w.put_raw(buf.data(), got);
-                    return w.data();
-                }
-
-                if (type == SSH_FXP_WRITE) {
-                    if (!m_vfs.can_write()) {
-                        return make_status(
-                            req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode"
-                        );
-                    }
-                    std::string hid;
-                    uint64_t offset = 0;
-                    std::vector<uint8_t> data;
-                    if (!r.get_str(hid) || !r.get_u64(offset)
-                        || !r.get_bytes(data)) {
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Bad packet"
-                        );
-                    }
-                    auto it = m_handles.find(hid);
-                    if (it == m_handles.end() || it->second.is_dir
-                        || !it->second.file) {
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Invalid file handle"
-                        );
-                    }
-                    void* f = it->second.file.get();
-                    const bool ok =
-                        (erim::ftp_io::file_write(
-                             f, data.data(), data.size(), (int64_t)offset
-                         )
-                         == data.size());
-                    return make_status(
-                        req_id, ok ? SSH_FX_OK : SSH_FX_FAILURE,
-                        ok ? "OK" : "Write failed"
-                    );
-                }
-
-                if (type == SSH_FXP_CLOSE) {
-                    std::string hid;
-                    if (!r.get_str(hid))
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Bad packet"
-                        );
-                    m_handles.erase(hid);
-                    return make_status(req_id, SSH_FX_OK, "OK");
-                }
-
-                if (type == SSH_FXP_REMOVE) {
-                    if (!m_vfs.can_write()) {
-                        return make_status(
-                            req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode"
-                        );
-                    }
-                    std::string p;
-                    if (!r.get_str(p))
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Bad packet"
-                        );
-                    auto hp =
-                        m_vfs.resolve_host(m_vfs.normalize_virtual("/", p));
-                    erim::snapshot::FsStat st{};
-                    const std::string hp_s = hp ? path_to_utf8(*hp) : std::string{};
-                    if (hp && erim::ftp_io::file_stat(hp_s.c_str(), &st)
-                        && st.is_regular
-                        && erim::ftp_io::file_remove(hp_s.c_str())) {
-                        return make_status(req_id, SSH_FX_OK, "OK");
-                    }
-                    return make_status(req_id, SSH_FX_FAILURE, "Remove failed");
-                }
-
-                if (type == SSH_FXP_MKDIR) {
-                    if (!m_vfs.can_write()) {
-                        return make_status(
-                            req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode"
-                        );
-                    }
-                    std::string p;
-                    if (!r.get_str(p))
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Bad packet"
-                        );
-                    auto hp =
-                        m_vfs.resolve_host(m_vfs.normalize_virtual("/", p));
-                    const std::string hp_s = hp ? path_to_utf8(*hp) : std::string{};
-                    if (hp && erim::ftp_io::file_mkdir(hp_s.c_str(), false)) {
-                        return make_status(req_id, SSH_FX_OK, "OK");
-                    }
-                    return make_status(req_id, SSH_FX_FAILURE, "Mkdir failed");
-                }
-
-                if (type == SSH_FXP_RMDIR) {
-                    if (!m_vfs.can_write()) {
-                        return make_status(
-                            req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode"
-                        );
-                    }
-                    std::string p;
-                    if (!r.get_str(p))
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Bad packet"
-                        );
-                    std::string vt = m_vfs.normalize_virtual("/", p);
-                    auto hp        = m_vfs.resolve_host(vt);
-                    erim::snapshot::FsStat st{};
-                    const std::string hp_s = hp ? path_to_utf8(*hp) : std::string{};
-                    if (vt != "/" && hp
-                        && erim::ftp_io::file_stat(hp_s.c_str(), &st)
-                        && st.is_dir
-                        && erim::ftp_io::file_remove(hp_s.c_str())) {
-                        return make_status(req_id, SSH_FX_OK, "OK");
-                    }
-                    return make_status(req_id, SSH_FX_FAILURE, "Rmdir failed");
-                }
-
-                if (type == SSH_FXP_RENAME) {
-                    if (!m_vfs.can_write()) {
-                        return make_status(
-                            req_id, SSH_FX_PERMISSION_DENIED, "Read-only mode"
-                        );
-                    }
-                    std::string oldp, newp;
-                    if (!r.get_str(oldp) || !r.get_str(newp)) {
-                        return make_status(
-                            req_id, SSH_FX_FAILURE, "Bad packet"
-                        );
-                    }
-                    auto hp1 =
-                        m_vfs.resolve_host(m_vfs.normalize_virtual("/", oldp));
-                    auto hp2 =
-                        m_vfs.resolve_host(m_vfs.normalize_virtual("/", newp));
-                    if (hp1 && hp2
-                        && erim::ftp_io::file_rename(
-                            hp1->string().c_str(), hp2->string().c_str()
-                        )) {
-                        return make_status(req_id, SSH_FX_OK, "OK");
-                    }
-                    return make_status(req_id, SSH_FX_FAILURE, "Rename failed");
-                }
-
-                if (type == SSH_FXP_SETSTAT || type == SSH_FXP_FSETSTAT) {
-                    return make_status(
-                        req_id,
-                        m_vfs.can_write() ? SSH_FX_OK
-                                          : SSH_FX_PERMISSION_DENIED,
-                        m_vfs.can_write() ? "OK" : "Read-only mode"
-                    );
-                }
-
-                return make_status(
-                    req_id, SSH_FX_OP_UNSUPPORTED, "Unsupported operation"
-                );
-            }
-
-            const erim::vfs::ChrootVfs& m_vfs;
-            std::vector<uint8_t> m_rx;
-            uint64_t m_next_handle{0};
-            std::unordered_map<std::string, OpenHandle> m_handles;
-        };
-
-        void handle_sftp_client(
-            erim::net::SocketHandle cfd,
-            const std::string& peer_ip,
-            const ServerConfig& cfg,
-            const HostKeyPair& host_key
-        ) {
-            erim::net::set_socket_timeout(cfd, 120000);
-
-            const std::string server_ver = "SSH-2.0-erim_ftp_1.0";
-            std::string banner           = server_ver + "\r\n";
-            if (!erim::net::send_all(cfd, banner.data(), banner.size())) {
-                erim::net::close_socket(cfd);
-                return;
-            }
-
-            // Read client version line (skip any pre-banner lines until "SSH-")
-            std::string client_ver;
-            while (true) {
-                client_ver.clear();
-                char ch = 0;
-                while (client_ver.size() < 256) {
-                    int64_t n = erim::net::recv_some(cfd, &ch, 1);
-                    if (n <= 0) {
-                        erim::net::close_socket(cfd);
-                        return;
-                    }
-                    if (ch == '\n') break;
-                    if (ch != '\r') client_ver.push_back(ch);
-                }
-                if (client_ver.rfind("SSH-2.0-", 0) == 0) break;
-            }
-
-            SshTransport ssh(cfd);
-
-            // Build & send server SSH_MSG_KEXINIT
-            ByteWriter kex_s;
-            kex_s.put_u8(SSH_MSG_KEXINIT);
-            uint8_t cookie[16];
-            erim::crypto::random_bytes(cookie, sizeof(cookie));
-            kex_s.put_raw(cookie, sizeof(cookie));
-            kex_s.put_str("curve25519-sha256,curve25519-sha256@libssh.org");
-            kex_s.put_str("ssh-ed25519");
-            kex_s.put_str("aes256-ctr");
-            kex_s.put_str("aes256-ctr");
-            kex_s.put_str("hmac-sha2-256");
-            kex_s.put_str("hmac-sha2-256");
-            kex_s.put_str("none");
-            kex_s.put_str("none");
-            kex_s.put_str("");
-            kex_s.put_str("");
-            kex_s.put_u8(0);
-            kex_s.put_u32(0);
-
-            if (!ssh.send_packet(kex_s.data())) {
-                erim::net::close_socket(cfd);
-                return;
-            }
-
-            // Receive client SSH_MSG_KEXINIT
-            std::vector<uint8_t> kex_c;
-            while (true) {
-                if (!ssh.recv_packet(kex_c)) {
-                    erim::net::close_socket(cfd);
-                    return;
-                }
-                if (!kex_c.empty() && kex_c[0] == SSH_MSG_KEXINIT) break;
-            }
-
-            // Receive SSH_MSG_KEX_ECDH_INIT (30)
-            std::vector<uint8_t> pkt;
-            while (true) {
-                if (!ssh.recv_packet(pkt)) {
-                    erim::net::close_socket(cfd);
-                    return;
-                }
-                if (!pkt.empty() && pkt[0] == SSH_MSG_KEX_ECDH_INIT) break;
-            }
-
-            ByteReader r_kex(pkt.data() + 1, pkt.size() - 1);
-            std::vector<uint8_t> q_c_vec;
-            if (!r_kex.get_bytes(q_c_vec) || q_c_vec.size() != 32) {
-                erim::net::close_socket(cfd);
-                return;
-            }
-
-            erim::crypto::Key32 q_c{};
-            std::memcpy(q_c.data(), q_c_vec.data(), 32);
-
-            erim::crypto::Key32 e_priv{};
-            erim::crypto::random_bytes(e_priv.data(), 32);
-            erim::crypto::Key32 q_s = erim::crypto::x25519_public_key(e_priv);
-            erim::crypto::Key32 shared_k =
-                erim::crypto::x25519_scalarmult(e_priv, q_c);
-
-            // Reject all-zero shared secret
-            uint8_t non_zero = 0;
-            for (uint8_t b : shared_k) non_zero |= b;
-            if (non_zero == 0) {
-                erim::net::close_socket(cfd);
-                return;
-            }
-
-            // Host key blob K_S
-            ByteWriter k_s;
-            k_s.put_str("ssh-ed25519");
-            k_s.put_bytes(host_key.pub);
-
-            // Pre-encode mpint(K)
-            ByteWriter mpint_k;
-            mpint_k.put_mpint(shared_k);
-
-            // Exchange hash H
-            ByteWriter h_in;
-            h_in.put_str(client_ver);
-            h_in.put_str(server_ver);
-            h_in.put_bytes(kex_c);
-            h_in.put_bytes(kex_s.data());
-            h_in.put_bytes(k_s.data());
-            h_in.put_bytes(q_c);
-            h_in.put_bytes(q_s);
-            h_in.put_raw(mpint_k.data().data(), mpint_k.data().size());
-
-            erim::crypto::Hash256 exchange_h =
-                erim::crypto::sha256(h_in.data());
-            erim::crypto::Sig64 raw_sig = erim::crypto::ed25519_sign(
-                host_key.seed, host_key.pub, exchange_h
-            );
-
-            ByteWriter sig_blob;
-            sig_blob.put_str("ssh-ed25519");
-            sig_blob.put_bytes(raw_sig);
-
-            // Send SSH_MSG_KEX_ECDH_REPLY (31)
-            ByteWriter reply;
-            reply.put_u8(SSH_MSG_KEX_ECDH_REPLY);
-            reply.put_bytes(k_s.data());
-            reply.put_bytes(q_s);
-            reply.put_bytes(sig_blob.data());
-            if (!ssh.send_packet(reply.data())) {
-                erim::net::close_socket(cfd);
-                return;
-            }
-
-            // Send SSH_MSG_NEWKEYS (21)
-            uint8_t newkeys_msg[1] = {SSH_MSG_NEWKEYS};
-            if (!ssh.send_packet(newkeys_msg)) {
-                erim::net::close_socket(cfd);
-                return;
-            }
-
-            // Derive session keys
-            auto iv_c2s_v =
-                derive_ssh_key(mpint_k.data(), exchange_h, 'A', exchange_h, 16);
-            auto iv_s2c_v =
-                derive_ssh_key(mpint_k.data(), exchange_h, 'B', exchange_h, 16);
-            auto key_c2s_v =
-                derive_ssh_key(mpint_k.data(), exchange_h, 'C', exchange_h, 32);
-            auto key_s2c_v =
-                derive_ssh_key(mpint_k.data(), exchange_h, 'D', exchange_h, 32);
-            auto mac_c2s_v =
-                derive_ssh_key(mpint_k.data(), exchange_h, 'E', exchange_h, 32);
-            auto mac_s2c_v =
-                derive_ssh_key(mpint_k.data(), exchange_h, 'F', exchange_h, 32);
-
-            erim::crypto::Iv16 iv_c2s{}, iv_s2c{};
-            erim::crypto::Key32 key_c2s{}, key_s2c{}, mac_c2s{}, mac_s2c{};
-            std::memcpy(iv_c2s.data(), iv_c2s_v.data(), 16);
-            std::memcpy(iv_s2c.data(), iv_s2c_v.data(), 16);
-            std::memcpy(key_c2s.data(), key_c2s_v.data(), 32);
-            std::memcpy(key_s2c.data(), key_s2c_v.data(), 32);
-            std::memcpy(mac_c2s.data(), mac_c2s_v.data(), 32);
-            std::memcpy(mac_s2c.data(), mac_s2c_v.data(), 32);
-
-            ssh.enable_s2c(key_s2c, iv_s2c, mac_s2c);
-
-            // Wait for client's SSH_MSG_NEWKEYS
-            while (true) {
-                if (!ssh.recv_packet(pkt)) {
-                    erim::net::close_socket(cfd);
-                    return;
-                }
-                if (!pkt.empty() && pkt[0] == SSH_MSG_NEWKEYS) break;
-            }
-            ssh.enable_c2s(key_c2s, iv_c2s, mac_c2s);
-
-            // Main SSH session loop (auth -> channel -> sftp)
-            bool authed             = false;
-            bool channel_open       = false;
-            bool sftp_active        = false;
-            uint32_t client_chan_id = 0;
-            uint32_t rx_consumed    = 0;
-            erim::vfs::ChrootVfs session_vfs(cfg.root_dir, false);
-            SftpSession sftp(session_vfs);
-
-            bool has_wildcard_pass = false;
-            for (const auto& rule : cfg.users) {
-                if (rule.is_wildcard_pass()) {
-                    has_wildcard_pass = true;
-                    break;
-                }
-            }
-
-            auto send_channel_data =
-                [&](std::span<const uint8_t> data) -> bool {
-                size_t off = 0;
+            bool send_channel_data(std::span<const uint8_t> data) {
+                size_t off = 0u;
                 while (off < data.size()) {
                     size_t chunk = std::min<size_t>(32000u, data.size() - off);
                     ByteWriter cw;
@@ -1205,268 +610,1432 @@ namespace erim::server
                     off += chunk;
                 }
                 return true;
-            };
+            }
 
-            while (!erim::proc::is_stop_requested() && ssh.recv_packet(pkt)) {
-                if (pkt.empty()) continue;
-                uint8_t msg = pkt[0];
+            bool send_sftp_response(std::span<const uint8_t> resp) {
+                if (resp.empty()) return true;
+                ByteWriter framed;
+                framed.put_u32((uint32_t)(resp.size()));
+                framed.put_raw(resp.data(), resp.size());
+                return send_channel_data(framed.data());
+            }
 
-                if (msg == SSH_MSG_DISCONNECT) break;
-                if (msg == SSH_MSG_IGNORE || msg == SSH_MSG_DEBUG
-                    || msg == SSH_MSG_EXT_INFO) {
-                    continue;
+            // ── Startup: Async preload of authorized_keys ───────────────────
+            static void start_thunk(void* raw) noexcept {
+                auto* self = (SftpClientSession*)raw;
+                erim::net::set_socket_timeout(self->cfd, 120000);
+                self->auth_paths    = authorized_keys_paths();
+                self->auth_path_idx = 0u;
+                self->load_next_auth_file();
+            }
+
+            void load_next_auth_file() noexcept {
+                if (auth_path_idx >= auth_paths.size()) {
+                    run_handshake_and_loop();
+                    return;
+                }
+                auth_raw     = nullptr;
+                auth_raw_len = 0u;
+                auth_ok      = 0;
+                const bool sent =
+                    erim::ftp_io::dispatch_file_then<
+                        erim::pool::FileTask::FileReadAll>(
+                        erim::snapshot::FileReadAllReq{
+                            auth_paths[auth_path_idx].c_str(),
+                            &auth_raw,
+                            &auth_raw_len,
+                            &auth_ok,
+                            nullptr
+                        },
+                        &on_auth_key_read,
+                        this
+                    );
+                if (!sent) {
+                    run_handshake_and_loop();
+                }
+            }
+
+            static void on_auth_key_read(void* raw) noexcept {
+                auto* self = (SftpClientSession*)raw;
+                if (self->auth_ok != 0 && self->auth_raw
+                    && self->auth_raw_len > 0u) {
+                    parse_authorized_ed25519_buffer(
+                        std::string_view(
+                            (const char*)self->auth_raw, self->auth_raw_len
+                        ),
+                        self->authorized_keys
+                    );
+                }
+                if (self->auth_raw) {
+                    erim::snapshot::fs_free_buf(self->auth_raw);
+                    self->auth_raw = nullptr;
+                }
+                ++self->auth_path_idx;
+                self->load_next_auth_file();
+            }
+
+            // ── SSHv2 Handshake & Key Exchange ──────────────────────────────
+            void run_handshake_and_loop() noexcept {
+                const std::string server_ver = "SSH-2.0-erim_ftp_1.0";
+                std::string banner           = server_ver + "\r\n";
+                if (!erim::net::send_all(cfd, banner.data(), banner.size())) {
+                    delete this;
+                    return;
                 }
 
-                ByteReader r(pkt.data() + 1, pkt.size() - 1);
-
-                if (msg == SSH_MSG_SERVICE_REQUEST) {
-                    std::string svc;
-                    if (r.get_str(svc) && svc == "ssh-userauth") {
-                        ByteWriter w;
-                        w.put_u8(SSH_MSG_SERVICE_ACCEPT);
-                        w.put_str(svc);
-                        if (!ssh.send_packet(w.data())) break;
+                std::string client_ver;
+                while (true) {
+                    client_ver.clear();
+                    char ch = 0;
+                    while (client_ver.size() < 256) {
+                        int64_t n = erim::net::recv_some(cfd, &ch, 1);
+                        if (n <= 0) {
+                            delete this;
+                            return;
+                        }
+                        if (ch == '\n') break;
+                        if (ch != '\r') client_ver.push_back(ch);
                     }
-                    continue;
+                    if (client_ver.rfind("SSH-2.0-", 0) == 0) break;
                 }
 
-                if (msg == SSH_MSG_USERAUTH_REQUEST) {
-                    std::string user, svc, method;
-                    if (!r.get_str(user) || !r.get_str(svc)
-                        || !r.get_str(method))
+                ByteWriter kex_s;
+                kex_s.put_u8(SSH_MSG_KEXINIT);
+                uint8_t cookie[16];
+                erim::crypto::random_bytes(cookie, sizeof(cookie));
+                kex_s.put_raw(cookie, sizeof(cookie));
+                kex_s.put_str("curve25519-sha256,curve25519-sha256@libssh.org");
+                kex_s.put_str("ssh-ed25519");
+                kex_s.put_str("aes256-ctr");
+                kex_s.put_str("aes256-ctr");
+                kex_s.put_str("hmac-sha2-256");
+                kex_s.put_str("hmac-sha2-256");
+                kex_s.put_str("none");
+                kex_s.put_str("none");
+                kex_s.put_str("");
+                kex_s.put_str("");
+                kex_s.put_u8(0);
+                kex_s.put_u32(0);
+
+                if (!ssh.send_packet(kex_s.data())) {
+                    delete this;
+                    return;
+                }
+
+                std::vector<uint8_t> kex_c;
+                while (true) {
+                    if (!ssh.recv_packet(kex_c)) {
+                        delete this;
+                        return;
+                    }
+                    if (!kex_c.empty() && kex_c[0] == SSH_MSG_KEXINIT) break;
+                }
+
+                std::vector<uint8_t> pkt;
+                while (true) {
+                    if (!ssh.recv_packet(pkt)) {
+                        delete this;
+                        return;
+                    }
+                    if (!pkt.empty() && pkt[0] == SSH_MSG_KEX_ECDH_INIT) break;
+                }
+
+                ByteReader r_kex(pkt.data() + 1, pkt.size() - 1);
+                std::vector<uint8_t> q_c_vec;
+                if (!r_kex.get_bytes(q_c_vec) || q_c_vec.size() != 32) {
+                    delete this;
+                    return;
+                }
+
+                erim::crypto::Key32 q_c{};
+                std::memcpy(q_c.data(), q_c_vec.data(), 32);
+
+                erim::crypto::Key32 e_priv{};
+                erim::crypto::random_bytes(e_priv.data(), 32);
+                erim::crypto::Key32 q_s = erim::crypto::x25519_public_key(e_priv);
+                erim::crypto::Key32 shared_k =
+                    erim::crypto::x25519_scalarmult(e_priv, q_c);
+
+                uint8_t non_zero = 0;
+                for (uint8_t b : shared_k) non_zero |= b;
+                if (non_zero == 0) {
+                    delete this;
+                    return;
+                }
+
+                ByteWriter k_s;
+                k_s.put_str("ssh-ed25519");
+                k_s.put_bytes(host_key.pub);
+
+                ByteWriter mpint_k;
+                mpint_k.put_mpint(shared_k);
+
+                ByteWriter h_in;
+                h_in.put_str(client_ver);
+                h_in.put_str(server_ver);
+                h_in.put_bytes(kex_c);
+                h_in.put_bytes(kex_s.data());
+                h_in.put_bytes(k_s.data());
+                h_in.put_bytes(q_c);
+                h_in.put_bytes(q_s);
+                h_in.put_raw(mpint_k.data().data(), mpint_k.data().size());
+
+                exchange_h = erim::crypto::sha256(h_in.data());
+                erim::crypto::Sig64 raw_sig = erim::crypto::ed25519_sign(
+                    host_key.seed, host_key.pub, exchange_h
+                );
+
+                ByteWriter sig_blob;
+                sig_blob.put_str("ssh-ed25519");
+                sig_blob.put_bytes(raw_sig);
+
+                ByteWriter reply;
+                reply.put_u8(SSH_MSG_KEX_ECDH_REPLY);
+                reply.put_bytes(k_s.data());
+                reply.put_bytes(q_s);
+                reply.put_bytes(sig_blob.data());
+                if (!ssh.send_packet(reply.data())) {
+                    delete this;
+                    return;
+                }
+
+                uint8_t newkeys_msg[1] = {SSH_MSG_NEWKEYS};
+                if (!ssh.send_packet(newkeys_msg)) {
+                    delete this;
+                    return;
+                }
+
+                auto iv_c2s_v = derive_ssh_key(
+                    mpint_k.data(), exchange_h, 'A', exchange_h, 16
+                );
+                auto iv_s2c_v = derive_ssh_key(
+                    mpint_k.data(), exchange_h, 'B', exchange_h, 16
+                );
+                auto key_c2s_v = derive_ssh_key(
+                    mpint_k.data(), exchange_h, 'C', exchange_h, 32
+                );
+                auto key_s2c_v = derive_ssh_key(
+                    mpint_k.data(), exchange_h, 'D', exchange_h, 32
+                );
+                auto mac_c2s_v = derive_ssh_key(
+                    mpint_k.data(), exchange_h, 'E', exchange_h, 32
+                );
+                auto mac_s2c_v = derive_ssh_key(
+                    mpint_k.data(), exchange_h, 'F', exchange_h, 32
+                );
+
+                erim::crypto::Iv16 iv_c2s{}, iv_s2c{};
+                erim::crypto::Key32 key_c2s{}, key_s2c{}, mac_c2s{}, mac_s2c{};
+                std::memcpy(iv_c2s.data(), iv_c2s_v.data(), 16);
+                std::memcpy(iv_s2c.data(), iv_s2c_v.data(), 16);
+                std::memcpy(key_c2s.data(), key_c2s_v.data(), 32);
+                std::memcpy(key_s2c.data(), key_s2c_v.data(), 32);
+                std::memcpy(mac_c2s.data(), mac_c2s_v.data(), 32);
+                std::memcpy(mac_s2c.data(), mac_s2c_v.data(), 32);
+
+                ssh.enable_s2c(key_s2c, iv_s2c, mac_s2c);
+
+                while (true) {
+                    if (!ssh.recv_packet(pkt)) {
+                        delete this;
+                        return;
+                    }
+                    if (!pkt.empty() && pkt[0] == SSH_MSG_NEWKEYS) break;
+                }
+                ssh.enable_c2s(key_c2s, iv_c2s, mac_c2s);
+
+                resume_ssh_loop();
+            }
+
+            // ── SFTP Async Continuations ────────────────────────────────────
+            void finish_sftp_op(std::span<const uint8_t> resp) noexcept {
+                if (!send_sftp_response(resp)) {
+                    delete this;
+                    return;
+                }
+                process_sftp_rx();
+            }
+
+            static void on_realpath_stat(
+                void* raw, std::optional<erim::vfs::VfsEntry> st
+            ) noexcept {
+                auto* self = (SftpClientSession*)raw;
+                erim::vfs::VfsEntry e = st.value_or(
+                    erim::vfs::VfsEntry{self->pending_norm, true, 0, 0}
+                );
+                ByteWriter w;
+                w.put_u8(SSH_FXP_NAME);
+                w.put_u32(self->pending_req_id);
+                w.put_u32(1);
+                w.put_str(self->pending_norm);
+                w.put_str(self->pending_norm);
+                w.put_attrs(e);
+                self->finish_sftp_op(w.data());
+            }
+
+            static void on_stat_done(
+                void* raw, std::optional<erim::vfs::VfsEntry> st
+            ) noexcept {
+                auto* self = (SftpClientSession*)raw;
+                if (!st) {
+                    auto resp = make_status(
+                        self->pending_req_id, SSH_FX_NO_SUCH_FILE,
+                        "No such file"
+                    );
+                    self->finish_sftp_op(resp);
+                    return;
+                }
+                ByteWriter w;
+                w.put_u8(SSH_FXP_ATTRS);
+                w.put_u32(self->pending_req_id);
+                w.put_attrs(*st);
+                self->finish_sftp_op(w.data());
+            }
+
+            static void on_opendir_stat(
+                void* raw, std::optional<erim::vfs::VfsEntry> st
+            ) noexcept {
+                auto* self = (SftpClientSession*)raw;
+                if (!st || !st->is_dir) {
+                    auto resp = make_status(
+                        self->pending_req_id, SSH_FX_NO_SUCH_FILE,
+                        "Not a directory"
+                    );
+                    self->finish_sftp_op(resp);
+                    return;
+                }
+                self->vfs.list_dir_async(
+                    self->pending_norm, &on_opendir_list, self
+                );
+            }
+
+            static void on_opendir_list(
+                void* raw, std::vector<erim::vfs::VfsEntry> entries
+            ) noexcept {
+                auto* self = (SftpClientSession*)raw;
+                OpenHandle oh;
+                oh.is_dir      = true;
+                oh.vpath       = self->pending_norm;
+                oh.dir_entries = std::move(entries);
+                oh.dir_index   = 0;
+
+                ByteWriter w;
+                w.put_u8(SSH_FXP_HANDLE);
+                w.put_u32(self->pending_req_id);
+                w.put_str(self->alloc_handle(std::move(oh)));
+                self->finish_sftp_op(w.data());
+            }
+
+            static void on_open_stat(void* raw) noexcept {
+                auto* self        = (SftpClientSession*)raw;
+                const bool exists = (self->fs_ok != 0 && self->fs_stat.exists);
+                const uint32_t pf = self->pending_pflags;
+
+                if ((pf & SSH_FXF_EXCL) && (pf & SSH_FXF_CREAT) && exists) {
+                    auto resp = make_status(
+                        self->pending_req_id, SSH_FX_FAILURE,
+                        "File already exists"
+                    );
+                    self->finish_sftp_op(resp);
+                    return;
+                }
+                if (!exists && !(pf & SSH_FXF_CREAT)) {
+                    auto resp = make_status(
+                        self->pending_req_id, SSH_FX_NO_SUCH_FILE,
+                        "No such file"
+                    );
+                    self->finish_sftp_op(resp);
+                    return;
+                }
+
+                uint32_t mode = erim::snapshot::kFsOpenRead;
+                if (self->pending_wants_write) {
+                    if (pf & SSH_FXF_APPEND) {
+                        mode = erim::snapshot::kFsOpenAppend;
+                    }
+                    else if ((pf & SSH_FXF_TRUNC) || !exists) {
+                        mode = erim::snapshot::kFsOpenWriteTrunc;
+                    }
+                    else {
+                        mode = erim::snapshot::kFsOpenReadWrite;
+                    }
+                }
+
+                self->fs_handle = nullptr;
+                self->fs_ok     = 0;
+                const bool sent =
+                    erim::ftp_io::dispatch_file_then<
+                        erim::pool::FileTask::FileOpen>(
+                        erim::snapshot::FileOpenReq{
+                            self->pending_path1.c_str(),
+                            &self->fs_handle,
+                            &self->fs_ok,
+                            nullptr,
+                            mode
+                        },
+                        &on_open_done,
+                        self
+                    );
+                if (!sent) {
+                    auto resp = make_status(
+                        self->pending_req_id, SSH_FX_FAILURE, "Cannot open file"
+                    );
+                    self->finish_sftp_op(resp);
+                }
+            }
+
+            static void on_open_done(void* raw) noexcept {
+                auto* self = (SftpClientSession*)raw;
+                if (self->fs_ok == 0 || !self->fs_handle) {
+                    self->fs_handle = nullptr;
+                    auto resp       = make_status(
+                        self->pending_req_id, SSH_FX_FAILURE, "Cannot open file"
+                    );
+                    self->finish_sftp_op(resp);
+                    return;
+                }
+                OpenHandle oh;
+                oh.is_dir = false;
+                oh.vpath  = self->pending_norm;
+                oh.file.reset(self->fs_handle);
+                self->fs_handle = nullptr;
+
+                ByteWriter w;
+                w.put_u8(SSH_FXP_HANDLE);
+                w.put_u32(self->pending_req_id);
+                w.put_str(self->alloc_handle(std::move(oh)));
+                self->finish_sftp_op(w.data());
+            }
+
+            static void on_read_done(void* raw) noexcept {
+                auto* self = (SftpClientSession*)raw;
+                if (self->fs_ok == 0 || self->fs_io_bytes == 0u) {
+                    auto resp =
+                        make_status(self->pending_req_id, SSH_FX_EOF, "EOF");
+                    self->finish_sftp_op(resp);
+                    return;
+                }
+                ByteWriter w;
+                w.put_u8(SSH_FXP_DATA);
+                w.put_u32(self->pending_req_id);
+                w.put_u32((uint32_t)self->fs_io_bytes);
+                w.put_raw(self->fs_read_buf.data(), self->fs_io_bytes);
+                self->finish_sftp_op(w.data());
+            }
+
+            static void on_write_done(void* raw) noexcept {
+                auto* self    = (SftpClientSession*)raw;
+                const bool ok = (self->fs_ok != 0
+                                 && self->fs_io_bytes
+                                        == self->fs_write_buf.size());
+                auto resp = make_status(
+                    self->pending_req_id,
+                    ok ? SSH_FX_OK : SSH_FX_FAILURE,
+                    ok ? "OK" : "Write failed"
+                );
+                self->finish_sftp_op(resp);
+            }
+
+            static void on_status_bool_done(void* raw) noexcept {
+                auto* self    = (SftpClientSession*)raw;
+                const bool ok = (self->fs_ok != 0);
+                auto resp     = make_status(
+                    self->pending_req_id,
+                    ok ? SSH_FX_OK : SSH_FX_FAILURE,
+                    ok ? "OK" : self->pending_fail_msg
+                );
+                self->finish_sftp_op(resp);
+            }
+
+            static void on_remove_stat(void* raw) noexcept {
+                auto* self = (SftpClientSession*)raw;
+                if (self->fs_ok == 0 || !self->fs_stat.is_regular) {
+                    auto resp = make_status(
+                        self->pending_req_id, SSH_FX_FAILURE, "Remove failed"
+                    );
+                    self->finish_sftp_op(resp);
+                    return;
+                }
+                self->fs_ok            = 0;
+                self->pending_fail_msg = "Remove failed";
+                const bool sent =
+                    erim::ftp_io::dispatch_file_then<
+                        erim::pool::FileTask::FileRemove>(
+                        erim::snapshot::FilePathReq{
+                            self->pending_path1.c_str(), &self->fs_ok, nullptr
+                        },
+                        &on_status_bool_done,
+                        self
+                    );
+                if (!sent) {
+                    auto resp = make_status(
+                        self->pending_req_id, SSH_FX_FAILURE, "Remove failed"
+                    );
+                    self->finish_sftp_op(resp);
+                }
+            }
+
+            static void on_rmdir_stat(void* raw) noexcept {
+                auto* self = (SftpClientSession*)raw;
+                if (self->fs_ok == 0 || !self->fs_stat.is_dir) {
+                    auto resp = make_status(
+                        self->pending_req_id, SSH_FX_FAILURE, "Rmdir failed"
+                    );
+                    self->finish_sftp_op(resp);
+                    return;
+                }
+                self->fs_ok            = 0;
+                self->pending_fail_msg = "Rmdir failed";
+                const bool sent =
+                    erim::ftp_io::dispatch_file_then<
+                        erim::pool::FileTask::FileRemove>(
+                        erim::snapshot::FilePathReq{
+                            self->pending_path1.c_str(), &self->fs_ok, nullptr
+                        },
+                        &on_status_bool_done,
+                        self
+                    );
+                if (!sent) {
+                    auto resp = make_status(
+                        self->pending_req_id, SSH_FX_FAILURE, "Rmdir failed"
+                    );
+                    self->finish_sftp_op(resp);
+                }
+            }
+
+            // ── SFTP Packet Loop (pauses & returns on any FILE_POOL op) ─────
+            void process_sftp_rx() noexcept {
+                while (m_rx.size() >= 4u) {
+                    uint32_t len = ((uint32_t)(m_rx[0]) << 24)
+                                   | ((uint32_t)(m_rx[1]) << 16)
+                                   | ((uint32_t)(m_rx[2]) << 8)
+                                   | (uint32_t)(m_rx[3]);
+                    if (len == 0 || len > 512000u) {
+                        m_rx.clear();
                         break;
-
-                    erim::auth::AuthResult auth{};
-                    if (method == "none") {
-                        auto res =
-                            erim::auth::authenticate_none(cfg.users, user);
-                        if (res.authenticated
-                            && (res.matched_label != "anonymous"
-                                || !has_wildcard_pass)) {
-                            auth = res;
-                        }
                     }
-                    else if (method == "password") {
-                        uint8_t change = 0;
-                        std::string pass;
-                        if (r.get_u8(change) && r.get_str(pass)) {
-                            auth = erim::auth::authenticate_password(
-                                cfg.users, user, pass
+                    if (m_rx.size() < 4u + len) break;
+
+                    std::vector<uint8_t> pkt_data(
+                        m_rx.begin() + 4,
+                        m_rx.begin() + (ptrdiff_t)(4u + len)
+                    );
+                    m_rx.erase(
+                        m_rx.begin(), m_rx.begin() + (ptrdiff_t)(4u + len)
+                    );
+
+                    ByteReader r(pkt_data.data(), pkt_data.size());
+                    uint8_t type = 0;
+                    if (!r.get_u8(type)) continue;
+
+                    if (type == SSH_FXP_INIT) {
+                        uint32_t client_ver = 3;
+                        r.get_u32(client_ver);
+                        ByteWriter w;
+                        w.put_u8(SSH_FXP_VERSION);
+                        w.put_u32(3);
+                        if (!send_sftp_response(w.data())) {
+                            delete this;
+                            return;
+                        }
+                        continue;
+                    }
+
+                    uint32_t req_id = 0;
+                    if (!r.get_u32(req_id)) continue;
+
+                    if (type == SSH_FXP_REALPATH) {
+                        std::string p;
+                        if (!r.get_str(p)) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Bad packet"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        pending_req_id = req_id;
+                        pending_norm   = vfs.normalize_virtual("/", p);
+                        vfs.stat_async(pending_norm, &on_realpath_stat, this);
+                        return;
+                    }
+
+                    if (type == SSH_FXP_STAT || type == SSH_FXP_LSTAT) {
+                        std::string p;
+                        if (!r.get_str(p)) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Bad packet"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        pending_req_id = req_id;
+                        pending_norm   = vfs.normalize_virtual("/", p);
+                        vfs.stat_async(pending_norm, &on_stat_done, this);
+                        return;
+                    }
+
+                    if (type == SSH_FXP_FSTAT) {
+                        std::string hid;
+                        if (!r.get_str(hid)) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Bad packet"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        auto it = m_handles.find(hid);
+                        if (it == m_handles.end()) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Invalid handle"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        pending_req_id = req_id;
+                        vfs.stat_async(it->second.vpath, &on_stat_done, this);
+                        return;
+                    }
+
+                    if (type == SSH_FXP_OPENDIR) {
+                        std::string p;
+                        if (!r.get_str(p)) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Bad packet"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        pending_req_id = req_id;
+                        pending_norm   = vfs.normalize_virtual("/", p);
+                        vfs.stat_async(pending_norm, &on_opendir_stat, this);
+                        return;
+                    }
+
+                    if (type == SSH_FXP_READDIR) {
+                        std::string hid;
+                        if (!r.get_str(hid)) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Bad packet"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        auto it = m_handles.find(hid);
+                        if (it == m_handles.end() || !it->second.is_dir) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Invalid dir handle"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        auto& oh = it->second;
+                        if (oh.dir_index >= oh.dir_entries.size()) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_EOF, "End of directory"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+
+                        size_t batch = std::min<size_t>(
+                            64, oh.dir_entries.size() - oh.dir_index
+                        );
+                        ByteWriter w;
+                        w.put_u8(SSH_FXP_NAME);
+                        w.put_u32(req_id);
+                        w.put_u32((uint32_t)(batch));
+                        for (size_t i = 0; i < batch; ++i) {
+                            const auto& e = oh.dir_entries[oh.dir_index++];
+                            std::string line =
+                                erim::vfs::ChrootVfs::format_unix_ls_line(e);
+                            while (!line.empty()
+                                   && (line.back() == '\r'
+                                       || line.back() == '\n')) {
+                                line.pop_back();
+                            }
+                            w.put_str(e.name);
+                            w.put_str(line);
+                            w.put_attrs(e);
+                        }
+                        if (!send_sftp_response(w.data())) {
+                            delete this;
+                            return;
+                        }
+                        continue;
+                    }
+
+                    if (type == SSH_FXP_OPEN) {
+                        std::string p;
+                        uint32_t pflags = 0;
+                        if (!r.get_str(p) || !r.get_u32(pflags)) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Bad packet"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        bool wants_write =
+                            (pflags
+                             & (SSH_FXF_WRITE | SSH_FXF_APPEND | SSH_FXF_CREAT
+                                | SSH_FXF_TRUNC | SSH_FXF_EXCL))
+                            != 0;
+                        if (wants_write && !vfs.can_write()) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_PERMISSION_DENIED,
+                                    "Read-only mode"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        std::string norm = vfs.normalize_virtual("/", p);
+                        auto hp          = vfs.resolve_host(norm);
+                        if (!hp) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_PERMISSION_DENIED,
+                                    "Invalid path"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        pending_req_id      = req_id;
+                        pending_pflags      = pflags;
+                        pending_wants_write = wants_write;
+                        pending_norm        = std::move(norm);
+                        pending_path1       = path_to_utf8(*hp);
+                        fs_stat             = erim::snapshot::FsStat{};
+                        fs_ok               = 0;
+                        const bool sent =
+                            erim::ftp_io::dispatch_file_then<
+                                erim::pool::FileTask::FileStat>(
+                                erim::snapshot::FileStatReq{
+                                    pending_path1.c_str(),
+                                    &fs_stat,
+                                    &fs_ok,
+                                    nullptr
+                                },
+                                &on_open_stat,
+                                this
                             );
-                            erim::crypto::secure_wipe(pass);
+                        if (sent) return;
+                        if (!send_sftp_response(make_status(
+                                req_id, SSH_FX_FAILURE, "Cannot open file"
+                            ))) {
+                            delete this;
+                            return;
                         }
+                        continue;
                     }
-                    else if (method == "publickey") {
-                        uint8_t has_sig = 0;
-                        std::string alg;
-                        std::vector<uint8_t> pub_blob;
-                        if (r.get_u8(has_sig) && r.get_str(alg)
-                            && r.get_bytes(pub_blob) && alg == "ssh-ed25519") {
-                            ByteReader pbr(pub_blob.data(), pub_blob.size());
-                            std::string kt;
-                            std::vector<uint8_t> kbytes;
-                            bool perm_w = false;
-                            if (pbr.get_str(kt) && kt == "ssh-ed25519"
-                                && pbr.get_bytes(kbytes) && kbytes.size() == 32
-                                && resolve_pubkey_permission(
-                                    cfg.users, user, perm_w
+
+                    if (type == SSH_FXP_READ) {
+                        std::string hid;
+                        uint64_t offset = 0;
+                        uint32_t rlen   = 0;
+                        if (!r.get_str(hid) || !r.get_u64(offset)
+                            || !r.get_u32(rlen)) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Bad packet"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        auto it = m_handles.find(hid);
+                        if (it == m_handles.end() || it->second.is_dir
+                            || !it->second.file) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE,
+                                    "Invalid file handle"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        const size_t to_read = std::min<size_t>(rlen, 32768u);
+                        pending_req_id       = req_id;
+                        fs_read_buf.resize(to_read);
+                        fs_io_bytes = 0u;
+                        fs_ok       = 0;
+                        const bool sent =
+                            erim::ftp_io::dispatch_file_then<
+                                erim::pool::FileTask::FileRead>(
+                                erim::snapshot::FileIoReq{
+                                    it->second.file.get(),
+                                    nullptr,
+                                    fs_read_buf.data(),
+                                    (uint64_t)to_read,
+                                    (int64_t)offset,
+                                    &fs_io_bytes,
+                                    &fs_ok,
+                                    nullptr,
+                                    0u
+                                },
+                                &on_read_done,
+                                this
+                            );
+                        if (sent) return;
+                        if (!send_sftp_response(
+                                make_status(req_id, SSH_FX_EOF, "EOF")
+                            )) {
+                            delete this;
+                            return;
+                        }
+                        continue;
+                    }
+
+                    if (type == SSH_FXP_WRITE) {
+                        if (!vfs.can_write()) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_PERMISSION_DENIED,
+                                    "Read-only mode"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        std::string hid;
+                        uint64_t offset = 0;
+                        fs_write_buf.clear();
+                        if (!r.get_str(hid) || !r.get_u64(offset)
+                            || !r.get_bytes(fs_write_buf)) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Bad packet"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        auto it = m_handles.find(hid);
+                        if (it == m_handles.end() || it->second.is_dir
+                            || !it->second.file) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE,
+                                    "Invalid file handle"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        if (fs_write_buf.empty()) {
+                            if (!send_sftp_response(
+                                    make_status(req_id, SSH_FX_OK, "OK")
                                 )) {
-                                erim::crypto::Key32 client_pub{};
-                                std::memcpy(
-                                    client_pub.data(), kbytes.data(), 32
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        pending_req_id = req_id;
+                        fs_io_bytes    = 0u;
+                        fs_ok          = 0;
+                        const bool sent =
+                            erim::ftp_io::dispatch_file_then<
+                                erim::pool::FileTask::FileWrite>(
+                                erim::snapshot::FileIoReq{
+                                    it->second.file.get(),
+                                    nullptr,
+                                    fs_write_buf.data(),
+                                    (uint64_t)fs_write_buf.size(),
+                                    (int64_t)offset,
+                                    &fs_io_bytes,
+                                    &fs_ok,
+                                    nullptr,
+                                    0u
+                                },
+                                &on_write_done,
+                                this
+                            );
+                        if (sent) return;
+                        if (!send_sftp_response(make_status(
+                                req_id, SSH_FX_FAILURE, "Write failed"
+                            ))) {
+                            delete this;
+                            return;
+                        }
+                        continue;
+                    }
+
+                    if (type == SSH_FXP_CLOSE) {
+                        std::string hid;
+                        if (!r.get_str(hid)) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Bad packet"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        m_handles.erase(hid);
+                        if (!send_sftp_response(
+                                make_status(req_id, SSH_FX_OK, "OK")
+                            )) {
+                            delete this;
+                            return;
+                        }
+                        continue;
+                    }
+
+                    if (type == SSH_FXP_REMOVE) {
+                        if (!vfs.can_write()) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_PERMISSION_DENIED,
+                                    "Read-only mode"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        std::string p;
+                        if (!r.get_str(p)) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Bad packet"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        auto hp =
+                            vfs.resolve_host(vfs.normalize_virtual("/", p));
+                        if (!hp) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Remove failed"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        pending_req_id = req_id;
+                        pending_path1  = path_to_utf8(*hp);
+                        fs_stat        = erim::snapshot::FsStat{};
+                        fs_ok          = 0;
+                        const bool sent =
+                            erim::ftp_io::dispatch_file_then<
+                                erim::pool::FileTask::FileStat>(
+                                erim::snapshot::FileStatReq{
+                                    pending_path1.c_str(),
+                                    &fs_stat,
+                                    &fs_ok,
+                                    nullptr
+                                },
+                                &on_remove_stat,
+                                this
+                            );
+                        if (sent) return;
+                        if (!send_sftp_response(make_status(
+                                req_id, SSH_FX_FAILURE, "Remove failed"
+                            ))) {
+                            delete this;
+                            return;
+                        }
+                        continue;
+                    }
+
+                    if (type == SSH_FXP_MKDIR) {
+                        if (!vfs.can_write()) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_PERMISSION_DENIED,
+                                    "Read-only mode"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        std::string p;
+                        if (!r.get_str(p)) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Bad packet"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        auto hp =
+                            vfs.resolve_host(vfs.normalize_virtual("/", p));
+                        if (!hp) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Mkdir failed"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        pending_req_id   = req_id;
+                        pending_path1    = path_to_utf8(*hp);
+                        pending_fail_msg = "Mkdir failed";
+                        fs_ok            = 0;
+                        const bool sent  = erim::ftp_io::dispatch_file_then<
+                             erim::pool::FileTask::FileMkdir>(
+                            erim::snapshot::FileMkdirReq{
+                                pending_path1.c_str(), &fs_ok, nullptr, 0u
+                            },
+                            &on_status_bool_done,
+                            this
+                        );
+                        if (sent) return;
+                        if (!send_sftp_response(make_status(
+                                req_id, SSH_FX_FAILURE, "Mkdir failed"
+                            ))) {
+                            delete this;
+                            return;
+                        }
+                        continue;
+                    }
+
+                    if (type == SSH_FXP_RMDIR) {
+                        if (!vfs.can_write()) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_PERMISSION_DENIED,
+                                    "Read-only mode"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        std::string p;
+                        if (!r.get_str(p)) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Bad packet"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        std::string vt = vfs.normalize_virtual("/", p);
+                        auto hp        = vfs.resolve_host(vt);
+                        if (vt == "/" || !hp) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Rmdir failed"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        pending_req_id = req_id;
+                        pending_path1  = path_to_utf8(*hp);
+                        fs_stat        = erim::snapshot::FsStat{};
+                        fs_ok          = 0;
+                        const bool sent =
+                            erim::ftp_io::dispatch_file_then<
+                                erim::pool::FileTask::FileStat>(
+                                erim::snapshot::FileStatReq{
+                                    pending_path1.c_str(),
+                                    &fs_stat,
+                                    &fs_ok,
+                                    nullptr
+                                },
+                                &on_rmdir_stat,
+                                this
+                            );
+                        if (sent) return;
+                        if (!send_sftp_response(make_status(
+                                req_id, SSH_FX_FAILURE, "Rmdir failed"
+                            ))) {
+                            delete this;
+                            return;
+                        }
+                        continue;
+                    }
+
+                    if (type == SSH_FXP_RENAME) {
+                        if (!vfs.can_write()) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_PERMISSION_DENIED,
+                                    "Read-only mode"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        std::string oldp, newp;
+                        if (!r.get_str(oldp) || !r.get_str(newp)) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Bad packet"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        auto hp1 =
+                            vfs.resolve_host(vfs.normalize_virtual("/", oldp));
+                        auto hp2 =
+                            vfs.resolve_host(vfs.normalize_virtual("/", newp));
+                        if (!hp1 || !hp2) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Rename failed"
+                                ))) {
+                                delete this;
+                                return;
+                            }
+                            continue;
+                        }
+                        pending_req_id   = req_id;
+                        pending_path1    = path_to_utf8(*hp1);
+                        pending_path2    = path_to_utf8(*hp2);
+                        pending_fail_msg = "Rename failed";
+                        fs_ok            = 0;
+                        const bool sent  = erim::ftp_io::dispatch_file_then<
+                             erim::pool::FileTask::FileRename>(
+                            erim::snapshot::FileTwoPathReq{
+                                pending_path1.c_str(),
+                                pending_path2.c_str(),
+                                &fs_ok,
+                                nullptr,
+                                1u
+                            },
+                            &on_status_bool_done,
+                            this
+                        );
+                        if (sent) return;
+                        if (!send_sftp_response(make_status(
+                                req_id, SSH_FX_FAILURE, "Rename failed"
+                            ))) {
+                            delete this;
+                            return;
+                        }
+                        continue;
+                    }
+
+                    if (type == SSH_FXP_SETSTAT || type == SSH_FXP_FSETSTAT) {
+                        if (!send_sftp_response(make_status(
+                                req_id,
+                                vfs.can_write() ? SSH_FX_OK
+                                                : SSH_FX_PERMISSION_DENIED,
+                                vfs.can_write() ? "OK" : "Read-only mode"
+                            ))) {
+                            delete this;
+                            return;
+                        }
+                        continue;
+                    }
+
+                    if (!send_sftp_response(make_status(
+                            req_id, SSH_FX_OP_UNSUPPORTED,
+                            "Unsupported operation"
+                        ))) {
+                        delete this;
+                        return;
+                    }
+                }
+
+                resume_ssh_loop();
+            }
+
+            // ── Main SSH Packet Loop ────────────────────────────────────────
+            void resume_ssh_loop() noexcept {
+                std::vector<uint8_t> pkt;
+                while (!erim::proc::is_stop_requested()
+                       && ssh.recv_packet(pkt)) {
+                    if (pkt.empty()) continue;
+                    uint8_t msg = pkt[0];
+
+                    if (msg == SSH_MSG_DISCONNECT) break;
+                    if (msg == SSH_MSG_IGNORE || msg == SSH_MSG_DEBUG
+                        || msg == SSH_MSG_EXT_INFO) {
+                        continue;
+                    }
+
+                    ByteReader r(pkt.data() + 1, pkt.size() - 1);
+
+                    if (msg == SSH_MSG_SERVICE_REQUEST) {
+                        std::string svc;
+                        if (r.get_str(svc) && svc == "ssh-userauth") {
+                            ByteWriter w;
+                            w.put_u8(SSH_MSG_SERVICE_ACCEPT);
+                            w.put_str(svc);
+                            if (!ssh.send_packet(w.data())) break;
+                        }
+                        continue;
+                    }
+
+                    if (msg == SSH_MSG_USERAUTH_REQUEST) {
+                        std::string user, svc, method;
+                        if (!r.get_str(user) || !r.get_str(svc)
+                            || !r.get_str(method)) {
+                            break;
+                        }
+
+                        erim::auth::AuthResult auth{};
+                        if (method == "none") {
+                            auto res =
+                                erim::auth::authenticate_none(cfg.users, user);
+                            if (res.authenticated
+                                && (res.matched_label != "anonymous"
+                                    || !has_wildcard_pass)) {
+                                auth = res;
+                            }
+                        }
+                        else if (method == "password") {
+                            uint8_t change = 0;
+                            std::string pass;
+                            if (r.get_u8(change) && r.get_str(pass)) {
+                                auth = erim::auth::authenticate_password(
+                                    cfg.users, user, pass
                                 );
-                                auto authorized =
-                                    load_authorized_ed25519_keys();
-                                if (is_key_authorized(authorized, client_pub)) {
-                                    if (has_sig == 0) {
-                                        ByteWriter pkok;
-                                        pkok.put_u8(SSH_MSG_USERAUTH_PK_OK);
-                                        pkok.put_str(alg);
-                                        pkok.put_bytes(pub_blob);
-                                        if (!ssh.send_packet(pkok.data()))
-                                            break;
-                                        continue;
-                                    }
-                                    std::vector<uint8_t> sig_blob;
-                                    if (r.get_bytes(sig_blob)) {
-                                        ByteReader sbr(
-                                            sig_blob.data(), sig_blob.size()
-                                        );
-                                        std::string st;
-                                        std::vector<uint8_t> sbytes;
-                                        if (sbr.get_str(st)
-                                            && st == "ssh-ed25519"
-                                            && sbr.get_bytes(sbytes)
-                                            && sbytes.size() == 64) {
-                                            erim::crypto::Sig64 sig64{};
-                                            std::memcpy(
-                                                sig64.data(), sbytes.data(), 64
+                                erim::crypto::secure_wipe(pass);
+                            }
+                        }
+                        else if (method == "publickey") {
+                            uint8_t has_sig = 0;
+                            std::string alg;
+                            std::vector<uint8_t> pub_blob;
+                            if (r.get_u8(has_sig) && r.get_str(alg)
+                                && r.get_bytes(pub_blob)
+                                && alg == "ssh-ed25519") {
+                                ByteReader pbr(
+                                    pub_blob.data(), pub_blob.size()
+                                );
+                                std::string kt;
+                                std::vector<uint8_t> kbytes;
+                                bool perm_w = false;
+                                if (pbr.get_str(kt) && kt == "ssh-ed25519"
+                                    && pbr.get_bytes(kbytes)
+                                    && kbytes.size() == 32
+                                    && resolve_pubkey_permission(
+                                        cfg.users, user, perm_w
+                                    )) {
+                                    erim::crypto::Key32 client_pub{};
+                                    std::memcpy(
+                                        client_pub.data(), kbytes.data(), 32
+                                    );
+                                    if (is_key_authorized(
+                                            authorized_keys, client_pub
+                                        )) {
+                                        if (has_sig == 0) {
+                                            ByteWriter pkok;
+                                            pkok.put_u8(SSH_MSG_USERAUTH_PK_OK);
+                                            pkok.put_str(alg);
+                                            pkok.put_bytes(pub_blob);
+                                            if (!ssh.send_packet(pkok.data()))
+                                                break;
+                                            continue;
+                                        }
+                                        std::vector<uint8_t> sig_blob;
+                                        if (r.get_bytes(sig_blob)) {
+                                            ByteReader sbr(
+                                                sig_blob.data(), sig_blob.size()
                                             );
+                                            std::string st;
+                                            std::vector<uint8_t> sbytes;
+                                            if (sbr.get_str(st)
+                                                && st == "ssh-ed25519"
+                                                && sbr.get_bytes(sbytes)
+                                                && sbytes.size() == 64) {
+                                                erim::crypto::Sig64 sig64{};
+                                                std::memcpy(
+                                                    sig64.data(), sbytes.data(),
+                                                    64
+                                                );
 
-                                            ByteWriter signed_data;
-                                            signed_data.put_bytes(exchange_h);
-                                            signed_data.put_u8(
-                                                SSH_MSG_USERAUTH_REQUEST
-                                            );
-                                            signed_data.put_str(user);
-                                            signed_data.put_str(svc);
-                                            signed_data.put_str("publickey");
-                                            signed_data.put_u8(1);
-                                            signed_data.put_str(alg);
-                                            signed_data.put_bytes(pub_blob);
+                                                ByteWriter signed_data;
+                                                signed_data.put_bytes(
+                                                    exchange_h
+                                                );
+                                                signed_data.put_u8(
+                                                    SSH_MSG_USERAUTH_REQUEST
+                                                );
+                                                signed_data.put_str(user);
+                                                signed_data.put_str(svc);
+                                                signed_data.put_str(
+                                                    "publickey"
+                                                );
+                                                signed_data.put_u8(1);
+                                                signed_data.put_str(alg);
+                                                signed_data.put_bytes(pub_blob);
 
-                                            if (erim::crypto::ed25519_verify(
-                                                    client_pub,
-                                                    signed_data.data(), sig64
-                                                )) {
-                                                auth.authenticated = true;
-                                                auth.allow_write   = perm_w;
-                                                auth.matched_label =
-                                                    user + "[ed25519]";
+                                                if (erim::crypto::ed25519_verify(
+                                                        client_pub,
+                                                        signed_data.data(),
+                                                        sig64
+                                                    )) {
+                                                    auth.authenticated = true;
+                                                    auth.allow_write   = perm_w;
+                                                    auth.matched_label =
+                                                        user + "[ed25519]";
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    if (auth.authenticated) {
-                        authed      = true;
-                        session_vfs = erim::vfs::ChrootVfs(
-                            cfg.root_dir, auth.allow_write
-                        );
-                        erim::logs::append_event(
-                            "SFTP", cfg.port, peer_ip,
-                            "LOGIN OK user=" + auth.matched_label
-                                + (auth.allow_write ? " (rw)" : " (r)")
-                        );
-                        uint8_t succ[1] = {SSH_MSG_USERAUTH_SUCCESS};
-                        if (!ssh.send_packet(succ)) break;
-                    }
-                    else {
-                        if (method == "password") {
+                        if (auth.authenticated) {
+                            authed = true;
+                            vfs    = erim::vfs::ChrootVfs(
+                                cfg.root_dir, auth.allow_write
+                            );
                             erim::logs::append_event(
                                 "SFTP", cfg.port, peer_ip,
-                                "LOGIN FAIL user=" + user
+                                "LOGIN OK user=" + auth.matched_label
+                                    + (auth.allow_write ? " (rw)" : " (r)")
                             );
+                            uint8_t succ[1] = {SSH_MSG_USERAUTH_SUCCESS};
+                            if (!ssh.send_packet(succ)) break;
                         }
-                        ByteWriter fail;
-                        fail.put_u8(SSH_MSG_USERAUTH_FAILURE);
-                        fail.put_str("publickey,password");
-                        fail.put_u8(0);
-                        if (!ssh.send_packet(fail.data())) break;
+                        else {
+                            if (method == "password") {
+                                erim::logs::append_event(
+                                    "SFTP", cfg.port, peer_ip,
+                                    "LOGIN FAIL user=" + user
+                                );
+                            }
+                            ByteWriter fail;
+                            fail.put_u8(SSH_MSG_USERAUTH_FAILURE);
+                            fail.put_str("publickey,password");
+                            fail.put_u8(0);
+                            if (!ssh.send_packet(fail.data())) break;
+                        }
+                        continue;
                     }
-                    continue;
-                }
 
-                if (!authed) continue;
+                    if (!authed) continue;
 
-                if (msg == SSH_MSG_GLOBAL_REQUEST) {
-                    std::string req;
-                    uint8_t want_reply = 0;
-                    if (r.get_str(req) && r.get_u8(want_reply) && want_reply) {
-                        uint8_t rf[1] = {SSH_MSG_REQUEST_FAILURE};
-                        ssh.send_packet(rf);
+                    if (msg == SSH_MSG_GLOBAL_REQUEST) {
+                        std::string req;
+                        uint8_t want_reply = 0;
+                        if (r.get_str(req) && r.get_u8(want_reply)
+                            && want_reply) {
+                            uint8_t rf[1] = {SSH_MSG_REQUEST_FAILURE};
+                            ssh.send_packet(rf);
+                        }
+                        continue;
                     }
-                    continue;
-                }
 
-                if (msg == SSH_MSG_CHANNEL_OPEN) {
-                    std::string ctype;
-                    uint32_t sender_ch = 0, init_win = 0, max_pkt = 0;
-                    if (!r.get_str(ctype) || !r.get_u32(sender_ch)
-                        || !r.get_u32(init_win) || !r.get_u32(max_pkt)) {
+                    if (msg == SSH_MSG_CHANNEL_OPEN) {
+                        std::string ctype;
+                        uint32_t sender_ch = 0, init_win = 0, max_pkt = 0;
+                        if (!r.get_str(ctype) || !r.get_u32(sender_ch)
+                            || !r.get_u32(init_win) || !r.get_u32(max_pkt)) {
+                            break;
+                        }
+                        client_chan_id = sender_ch;
+                        channel_open   = true;
+
+                        ByteWriter conf;
+                        conf.put_u8(SSH_MSG_CHANNEL_OPEN_CONFIRMATION);
+                        conf.put_u32(client_chan_id);
+                        conf.put_u32(0);
+                        conf.put_u32(2u * 1024u * 1024u);
+                        conf.put_u32(32768u);
+                        if (!ssh.send_packet(conf.data())) break;
+                        continue;
+                    }
+
+                    if (!channel_open) continue;
+
+                    if (msg == SSH_MSG_CHANNEL_REQUEST) {
+                        uint32_t rec_ch = 0;
+                        std::string req_type;
+                        uint8_t want_reply = 0;
+                        if (!r.get_u32(rec_ch) || !r.get_str(req_type)
+                            || !r.get_u8(want_reply)) {
+                            break;
+                        }
+                        bool accepted = false;
+                        if (req_type == "subsystem") {
+                            std::string subsys;
+                            if (r.get_str(subsys) && subsys == "sftp") {
+                                sftp_active = true;
+                                accepted    = true;
+                            }
+                        }
+                        if (want_reply) {
+                            ByteWriter resp;
+                            resp.put_u8(
+                                accepted ? SSH_MSG_CHANNEL_SUCCESS
+                                         : SSH_MSG_CHANNEL_FAILURE
+                            );
+                            resp.put_u32(client_chan_id);
+                            if (!ssh.send_packet(resp.data())) break;
+                        }
+                        continue;
+                    }
+
+                    if (msg == SSH_MSG_CHANNEL_WINDOW_ADJUST) {
+                        continue;
+                    }
+
+                    if (msg == SSH_MSG_CHANNEL_DATA && sftp_active) {
+                        uint32_t rec_ch = 0;
+                        std::vector<uint8_t> data;
+                        if (!r.get_u32(rec_ch) || !r.get_bytes(data)) break;
+
+                        rx_consumed += (uint32_t)(data.size());
+                        if (rx_consumed >= 512u * 1024u) {
+                            ByteWriter adj;
+                            adj.put_u8(SSH_MSG_CHANNEL_WINDOW_ADJUST);
+                            adj.put_u32(client_chan_id);
+                            adj.put_u32(rx_consumed);
+                            if (!ssh.send_packet(adj.data())) break;
+                            rx_consumed = 0;
+                        }
+
+                        m_rx.insert(m_rx.end(), data.begin(), data.end());
+                        process_sftp_rx();
+                        return;
+                    }
+
+                    if (msg == SSH_MSG_CHANNEL_EOF
+                        || msg == SSH_MSG_CHANNEL_CLOSE) {
+                        ByteWriter cl;
+                        cl.put_u8(SSH_MSG_CHANNEL_CLOSE);
+                        cl.put_u32(client_chan_id);
+                        ssh.send_packet(cl.data());
                         break;
                     }
-                    client_chan_id = sender_ch;
-                    channel_open   = true;
 
-                    ByteWriter conf;
-                    conf.put_u8(SSH_MSG_CHANNEL_OPEN_CONFIRMATION);
-                    conf.put_u32(client_chan_id);
-                    conf.put_u32(0);
-                    conf.put_u32(2u * 1024u * 1024u);
-                    conf.put_u32(32768u);
-                    if (!ssh.send_packet(conf.data())) break;
-                    continue;
+                    ByteWriter unimp;
+                    unimp.put_u8(SSH_MSG_UNIMPLEMENTED);
+                    unimp.put_u32(0);
+                    ssh.send_packet(unimp.data());
                 }
 
-                if (!channel_open) continue;
-
-                if (msg == SSH_MSG_CHANNEL_REQUEST) {
-                    uint32_t rec_ch = 0;
-                    std::string req_type;
-                    uint8_t want_reply = 0;
-                    if (!r.get_u32(rec_ch) || !r.get_str(req_type)
-                        || !r.get_u8(want_reply)) {
-                        break;
-                    }
-                    bool accepted = false;
-                    if (req_type == "subsystem") {
-                        std::string subsys;
-                        if (r.get_str(subsys) && subsys == "sftp") {
-                            sftp_active = true;
-                            accepted    = true;
-                        }
-                    }
-                    if (want_reply) {
-                        ByteWriter resp;
-                        resp.put_u8(
-                            accepted ? SSH_MSG_CHANNEL_SUCCESS
-                                     : SSH_MSG_CHANNEL_FAILURE
-                        );
-                        resp.put_u32(client_chan_id);
-                        if (!ssh.send_packet(resp.data())) break;
-                    }
-                    continue;
-                }
-
-                if (msg == SSH_MSG_CHANNEL_WINDOW_ADJUST) {
-                    continue;
-                }
-
-                if (msg == SSH_MSG_CHANNEL_DATA && sftp_active) {
-                    uint32_t rec_ch = 0;
-                    std::vector<uint8_t> data;
-                    if (!r.get_u32(rec_ch) || !r.get_bytes(data)) break;
-
-                    rx_consumed += (uint32_t)(data.size());
-                    if (rx_consumed >= 512u * 1024u) {
-                        ByteWriter adj;
-                        adj.put_u8(SSH_MSG_CHANNEL_WINDOW_ADJUST);
-                        adj.put_u32(client_chan_id);
-                        adj.put_u32(rx_consumed);
-                        if (!ssh.send_packet(adj.data())) break;
-                        rx_consumed = 0;
-                    }
-
-                    auto out = sftp.feed(data);
-                    if (!out.empty() && !send_channel_data(out)) break;
-                    continue;
-                }
-
-                if (msg == SSH_MSG_CHANNEL_EOF
-                    || msg == SSH_MSG_CHANNEL_CLOSE) {
-                    ByteWriter cl;
-                    cl.put_u8(SSH_MSG_CHANNEL_CLOSE);
-                    cl.put_u32(client_chan_id);
-                    ssh.send_packet(cl.data());
-                    break;
-                }
-
-                ByteWriter unimp;
-                unimp.put_u8(SSH_MSG_UNIMPLEMENTED);
-                unimp.put_u32(0);
-                ssh.send_packet(unimp.data());
+                delete this;
             }
-
-            erim::net::close_socket(cfd);
-        }
+        };
     }  // namespace
 
-    int run_sftp_server(
+    int run_sftp_server_with_seed(
         const ServerConfig& cfg,
+        const uint8_t* host_seed_32,
         const std::function<void(bool, const std::string&)>& on_ready
     ) {
         if (!erim::crypto::self_test()) {
@@ -1475,7 +2044,7 @@ namespace erim::server
         }
 
         erim::net::NetGuard net_guard;
-        HostKeyPair host_key = load_or_create_host_key();
+        HostKeyPair host_key = make_host_key_from_seed(host_seed_32);
 
         erim::net::SocketHandle listen_fd =
             erim::net::create_listen_socket(cfg.bind_host, cfg.port, 64);
@@ -1490,53 +2059,34 @@ namespace erim::server
 
         if (on_ready) on_ready(true, "");
 
-        using CfgPtr = decltype(&cfg);
-        using KeyT   = decltype(host_key);
-        struct SftpClientJob {
-            erim::net::SocketHandle cfd;
-            std::string peer_ip;
-            CfgPtr cfg;
-            KeyT host_key;
-            erim::pool::Ticket::Routine<3, 1, 0> run_routine{};
-
-            static erim::pool::jump<0> run_thunk(void* ctx) noexcept {
-                auto* job = (SftpClientJob*)ctx;
-                handle_sftp_client(
-                    job->cfd, job->peer_ip, *job->cfg, job->host_key
-                );
-                delete job;
-                return erim::pool::jump<0>::Success;
-            }
-        };
-
-        const erim::pool::PoolId ftp_pool = erim::ftp_io::ensure_ftp_pool(1u);
+        (void)erim::ftp_io::ensure_ftp_pool(1u);
         while (!erim::proc::is_stop_requested()) {
             std::string peer_ip;
             erim::net::SocketHandle cfd =
                 erim::net::accept_with_timeout(listen_fd, 250, &peer_ip);
             if (cfd == erim::net::kInvalidSocket) continue;
 
-            auto* job = new (std::nothrow)
-                SftpClientJob{cfd, std::move(peer_ip), &cfg, host_key, {}};
-            if (!job) {
+            auto* sess = new (std::nothrow)
+                SftpClientSession(cfd, std::move(peer_ip), cfg, host_key);
+            if (!sess) {
                 erim::net::close_socket(cfd);
                 continue;
             }
-            erim::pool::pool(ftp_pool).add_threads(1u);
-            job->run_routine[0]           = erim::pool::Ticket{};
-            job->run_routine[0].value.ptr = (void*)job;
-            job->run_routine[1]           = erim::pool::Ticket{
-                          .head = erim::pool::Ticket::Head::make(
-                    erim::pool::ServiceId::DeviceCall, 0u, ftp_pool
-                ),
-                          .idx   = 1u,
-                          .value = {.ptr = (void*)&SftpClientJob::run_thunk}
-            };
-            job->run_routine[2] = erim::pool::Ticket{};
-            job->run_routine.store(ftp_pool);
+            if (!erim::ftp_io::dispatch_client_job(
+                    &SftpClientSession::start_thunk, sess
+                )) {
+                delete sess;
+            }
         }
 
         erim::net::close_socket(listen_fd);
         return 0;
     }
-}
+
+    int run_sftp_server(
+        const ServerConfig& cfg,
+        const std::function<void(bool, const std::string&)>& on_ready
+    ) {
+        return run_sftp_server_with_seed(cfg, nullptr, on_ready);
+    }
+}  // namespace erim::server

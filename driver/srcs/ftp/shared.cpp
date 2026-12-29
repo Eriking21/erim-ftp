@@ -205,16 +205,6 @@ namespace erim::ftp_driver
                             : std::filesystem::path(".");
                 }
             }
-            erim::snapshot::FsStat root_st{};
-            if (!erim::ftp_io::file_stat(
-                    out.server.root_dir.string().c_str(), &root_st
-                )
-                || !root_st.is_dir) {
-                err = "Pasta partilhada inexistente: "
-                      + out.server.root_dir.string();
-                return false;
-            }
-
             if (!erim::auth::parse_user_rules(
                     users_spec, out.server.users, err
                 )) {
@@ -281,40 +271,116 @@ namespace erim::ftp_driver
                 const PoolId pid = erim::ftp_io::ensure_ftp_pool(1u);
                 erim::pool::pool(pid).add_threads(1u);
 
-                Ticket* base =
-                    erim::pool::routine_bucket_alloc(2u, pid, 3u, 1u, 4u, 4u);
-                if (!base) {
+                struct RootCheckCtx {
+                    FtpVirtualDevice* dev{nullptr};
+                    std::string root_path;
+                    erim::snapshot::FsStat st{};
+                    int32_t ok{0};
+                };
+
+                auto* ctx = new (std::nothrow)
+                    RootCheckCtx{this, m_cfg.server.root_dir.string(), {}, 0};
+                if (!ctx) {
                     m_worker_active.store(0u, std::memory_order_release);
                     g_server_in_use.store(false, std::memory_order_release);
                     set_status(State::Error, "sem memoria para rotina ftp");
                     return;
                 }
-                erim::hotlib::retain_version(cbs);
-                auto* sess      = (SessionSlot*)(base + 2u);
-                sess->dev       = this;
-                sess->callbacks = cbs;
 
-                base[3u] = Ticket{
-                    .head = Ticket::Head::make(
-                        ServiceId::DeviceCall,
-                        DeviceTask::Call,
-                        pid,
-                        g_cb_run_server
-                    ),
-                    .idx   = (1u << 8u) | 1u,
-                    .value = Unified_t::zero()
-                };
-                base[4u] = Ticket{
-                    .head  = Ticket::Head::make(ServiceId::Noop),
-                    .idx   = 3u,
-                    .value = Unified_t::zero()
-                };
-                const Ticket master{
-                    .head    = Ticket::Head::make(ServiceId::Master, 0u, pid),
-                    .idx     = 3u,
-                    .routine = base
-                };
-                erim::pool::pool(pid).store(master);
+                const bool sent =
+                    erim::ftp_io::dispatch_file_then<
+                        erim::pool::FileTask::FileStat>(
+                        erim::snapshot::FileStatReq{
+                            ctx->root_path.c_str(), &ctx->st, &ctx->ok, nullptr
+                        },
+                        [](void* raw) noexcept {
+                            auto* c   = (RootCheckCtx*)raw;
+                            auto* dev = c->dev;
+                            const bool dir_ok =
+                                (c->ok != 0 && c->st.exists && c->st.is_dir);
+                            const std::string rp = std::move(c->root_path);
+                            delete c;
+
+                            if (!dir_ok) {
+                                dev->set_status(
+                                    State::Error,
+                                    "Pasta partilhada inexistente: " + rp
+                                );
+                                dev->m_worker_active.store(
+                                    0u, std::memory_order_release
+                                );
+                                g_server_in_use.store(
+                                    false, std::memory_order_release
+                                );
+                                return;
+                            }
+
+                            if (dev->m_cfg.mode == FtpMode::Sftp) {
+                                struct KeyLoadCtx {
+                                    FtpVirtualDevice* dev{nullptr};
+                                    std::string key_path;
+                                    uint8_t* raw_buf{nullptr};
+                                    size_t raw_len{0u};
+                                    int32_t ok{0};
+                                };
+                                auto* kctx = new (std::nothrow) KeyLoadCtx{
+                                    dev,
+                                    (erim::proc::get_state_directory()
+                                     / "host_ed25519.seed")
+                                        .string(),
+                                    nullptr,
+                                    0u,
+                                    0
+                                };
+                                if (kctx) {
+                                    const bool ksent =
+                                        erim::ftp_io::dispatch_file_then<
+                                            erim::pool::FileTask::FileReadAll>(
+                                            erim::snapshot::FileReadAllReq{
+                                                kctx->key_path.c_str(),
+                                                &kctx->raw_buf,
+                                                &kctx->raw_len,
+                                                &kctx->ok,
+                                                nullptr
+                                            },
+                                            [](void* kraw) noexcept {
+                                                auto* kc = (KeyLoadCtx*)kraw;
+                                                auto* d  = kc->dev;
+                                                d->m_has_host_seed = false;
+                                                if (kc->ok != 0 && kc->raw_buf
+                                                    && kc->raw_len >= 32u) {
+                                                    std::memcpy(
+                                                        d->m_host_seed,
+                                                        kc->raw_buf,
+                                                        32u
+                                                    );
+                                                    d->m_has_host_seed = true;
+                                                }
+                                                if (kc->raw_buf) {
+                                                    erim::snapshot::fs_free_buf(
+                                                        kc->raw_buf
+                                                    );
+                                                }
+                                                delete kc;
+                                                (void)d->op_run_server();
+                                            },
+                                            kctx
+                                        );
+                                    if (ksent) return;
+                                    delete kctx;
+                                }
+                            }
+
+                            (void)dev->op_run_server();
+                        },
+                        ctx
+                    );
+                if (!sent) {
+                    delete ctx;
+                    m_worker_active.store(0u, std::memory_order_release);
+                    g_server_in_use.store(false, std::memory_order_release);
+                    set_status(State::Error, "falha ao despachar rotina ftp");
+                }
             }
 
             void disconnect() noexcept {
@@ -413,6 +479,8 @@ namespace erim::ftp_driver
             std::atomic<State> m_state{State::Stopped};
             State m_published_state{State::Stopped};
             std::string m_error;
+            uint8_t m_host_seed[32]{};
+            bool m_has_host_seed{false};
 
             void set_status(State st, std::string_view err) {
                 if (st == State::Error) m_error.assign(err);
@@ -426,7 +494,11 @@ namespace erim::ftp_driver
 
                 const int rc =
                     (m_cfg.mode == FtpMode::Sftp)
-                        ? erim::server::run_sftp_server(m_cfg.server, on_ready)
+                        ? erim::server::run_sftp_server_with_seed(
+                              m_cfg.server,
+                              m_has_host_seed ? m_host_seed : nullptr,
+                              on_ready
+                          )
                         : erim::server::run_ftp_server(m_cfg.server, on_ready);
 
                 if (m_state.load(std::memory_order_acquire) != State::Error) {

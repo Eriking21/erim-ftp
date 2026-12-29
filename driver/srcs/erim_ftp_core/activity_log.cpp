@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <new>
 
@@ -19,8 +20,41 @@ namespace erim::logs
             std::string line;
         };
 
+        constexpr size_t kRingCap = 128u;
+
+        struct RingSlot {
+            std::atomic<uint32_t> seq{0u};
+            uint32_t len{0u};
+            char text[256]{};
+        };
+
         std::atomic<LogNode*> g_head{nullptr};
         std::atomic<uint32_t> g_draining{0u};
+        std::atomic<uint64_t> g_ring_write{0u};
+        std::atomic<uint64_t> g_ring_floor{0u};
+        RingSlot g_ring[kRingCap]{};
+
+        void ring_push_serialized(std::string_view line) noexcept {
+            const uint64_t idx =
+                g_ring_write.load(std::memory_order_relaxed);
+            RingSlot& slot    = g_ring[idx % kRingCap];
+            const uint32_t s0 = slot.seq.load(std::memory_order_relaxed);
+            slot.seq.store(s0 + 1u, std::memory_order_release);
+            const size_t n =
+                (line.size() < sizeof(slot.text) - 1u)
+                    ? line.size()
+                    : (sizeof(slot.text) - 1u);
+            if (n > 0u) std::memcpy(slot.text, line.data(), n);
+            slot.text[n] = '\0';
+            slot.len     = (uint32_t)n;
+            slot.seq.store(s0 + 2u, std::memory_order_release);
+            g_ring_write.store(idx + 1u, std::memory_order_release);
+        }
+
+        void ring_clear_serialized() noexcept {
+            const uint64_t cur = g_ring_write.load(std::memory_order_acquire);
+            g_ring_floor.store(cur, std::memory_order_release);
+        }
 
         std::filesystem::path log_file_path() {
             return erim::proc::get_state_directory() / "activity.log";
@@ -41,51 +75,152 @@ namespace erim::logs
             return buf;
         }
 
+        struct DrainCtx {
+            LogNode* cur{nullptr};
+            std::string path_s;
+            std::string payload;
+            erim::snapshot::FsStat st{};
+            int32_t ok{0};
+        };
+
+        void drain_if_owner() noexcept;
+        void process_next(DrainCtx* ctx) noexcept;
+
+        void finish_drain(DrainCtx* ctx) noexcept {
+            while (ctx->cur) {
+                LogNode* nxt = ctx->cur->next;
+                delete ctx->cur;
+                ctx->cur = nxt;
+            }
+            delete ctx;
+            g_draining.store(0u, std::memory_order_release);
+            if (g_head.load(std::memory_order_acquire) != nullptr) {
+                drain_if_owner();
+            }
+        }
+
+        void on_node_done(void* raw) noexcept {
+            auto* ctx        = (DrainCtx*)raw;
+            LogNode* done_nd = ctx->cur;
+            ctx->cur         = done_nd ? done_nd->next : nullptr;
+            delete done_nd;
+            process_next(ctx);
+        }
+
+        void on_remove_done(void* raw) noexcept {
+            auto* ctx = (DrainCtx*)raw;
+            ctx->ok   = 0;
+            const bool sent =
+                erim::ftp_io::dispatch_file_then<
+                    erim::pool::FileTask::FileAppendAll>(
+                    erim::snapshot::FileWriteAllReq{
+                        ctx->path_s.c_str(),
+                        ctx->payload.data(),
+                        ctx->payload.size(),
+                        &ctx->ok,
+                        nullptr
+                    },
+                    &on_node_done,
+                    ctx
+                );
+            if (!sent) finish_drain(ctx);
+        }
+
+        void on_stat_done(void* raw) noexcept {
+            auto* ctx = (DrainCtx*)raw;
+            if (ctx->ok != 0 && ctx->st.size > 512u * 1024u) {
+                ctx->ok = 0;
+                const bool sent =
+                    erim::ftp_io::dispatch_file_then<
+                        erim::pool::FileTask::FileRemove>(
+                        erim::snapshot::FilePathReq{
+                            ctx->path_s.c_str(), &ctx->ok, nullptr
+                        },
+                        &on_remove_done,
+                        ctx
+                    );
+                if (!sent) finish_drain(ctx);
+                return;
+            }
+            on_remove_done(ctx);
+        }
+
+        void process_next(DrainCtx* ctx) noexcept {
+            if (!ctx->cur) {
+                finish_drain(ctx);
+                return;
+            }
+            if (ctx->cur->clear_op) {
+                ring_clear_serialized();
+                ctx->ok = 0;
+                const bool sent =
+                    erim::ftp_io::dispatch_file_then<
+                        erim::pool::FileTask::FileWriteAtomic>(
+                        erim::snapshot::FileWriteAllReq{
+                            ctx->path_s.c_str(), "", 0u, &ctx->ok, nullptr
+                        },
+                        &on_node_done,
+                        ctx
+                    );
+                if (!sent) finish_drain(ctx);
+                return;
+            }
+
+            ring_push_serialized(ctx->cur->line);
+            ctx->payload = ctx->cur->line;
+            ctx->payload.push_back('\n');
+            ctx->st = erim::snapshot::FsStat{};
+            ctx->ok = 0;
+            const bool sent =
+                erim::ftp_io::dispatch_file_then<
+                    erim::pool::FileTask::FileStat>(
+                    erim::snapshot::FileStatReq{
+                        ctx->path_s.c_str(), &ctx->st, &ctx->ok, nullptr
+                    },
+                    &on_stat_done,
+                    ctx
+                );
+            if (!sent) finish_drain(ctx);
+        }
+
         void drain_if_owner() noexcept {
-            for (;;) {
-                uint32_t expected = 0u;
-                if (!g_draining.compare_exchange_strong(
-                        expected, 1u, std::memory_order_acq_rel
-                    )) {
-                    return;
+            uint32_t expected = 0u;
+            if (!g_draining.compare_exchange_strong(
+                    expected, 1u, std::memory_order_acq_rel
+                )) {
+                return;
+            }
+            LogNode* list =
+                g_head.exchange(nullptr, std::memory_order_acq_rel);
+            if (!list) {
+                g_draining.store(0u, std::memory_order_release);
+                if (g_head.load(std::memory_order_acquire) != nullptr) {
+                    drain_if_owner();
                 }
-                LogNode* list =
-                    g_head.exchange(nullptr, std::memory_order_acq_rel);
-                if (list) {
-                    LogNode* rev = nullptr;
-                    while (list) {
-                        LogNode* nxt = list->next;
-                        list->next   = rev;
-                        rev          = list;
-                        list         = nxt;
-                    }
-                    const std::string path_s = log_file_path().string();
-                    while (rev) {
-                        LogNode* nxt = rev->next;
-                        if (rev->clear_op) {
-                            (void)erim::ftp_io::file_write_atomic(
-                                path_s.c_str(), "", 0u
-                            );
-                        }
-                        else {
-                            erim::snapshot::FsStat st{};
-                            if (erim::ftp_io::file_stat(path_s.c_str(), &st)
-                                && st.size > 512u * 1024u) {
-                                (void)erim::ftp_io::file_remove(path_s.c_str());
-                            }
-                            std::string out = rev->line;
-                            out.push_back('\n');
-                            (void)erim::ftp_io::file_append_all(
-                                path_s.c_str(), out.data(), out.size()
-                            );
-                        }
-                        delete rev;
-                        rev = nxt;
-                    }
+                return;
+            }
+
+            LogNode* rev = nullptr;
+            while (list) {
+                LogNode* nxt = list->next;
+                list->next   = rev;
+                rev          = list;
+                list         = nxt;
+            }
+
+            auto* ctx = new (std::nothrow) DrainCtx{};
+            if (!ctx) {
+                while (rev) {
+                    LogNode* nxt = rev->next;
+                    delete rev;
+                    rev = nxt;
                 }
                 g_draining.store(0u, std::memory_order_release);
-                if (g_head.load(std::memory_order_acquire) == nullptr) return;
+                return;
             }
+            ctx->cur    = rev;
+            ctx->path_s = log_file_path().string();
+            process_next(ctx);
         }
 
         void push_log_node(LogNode* node) noexcept {
@@ -124,28 +259,29 @@ namespace erim::logs
 
     std::vector<std::string> read_recent_lines(size_t max_lines) {
         std::vector<std::string> all;
-        const std::string path_s = log_file_path().string();
-        uint8_t* raw             = nullptr;
-        size_t raw_len           = 0u;
-        if (!erim::ftp_io::file_read_all(path_s.c_str(), &raw, &raw_len))
-            return all;
+        const uint64_t end   = g_ring_write.load(std::memory_order_acquire);
+        const uint64_t floor = g_ring_floor.load(std::memory_order_acquire);
+        const uint64_t win_start =
+            (end > kRingCap) ? (end - kRingCap) : 0u;
+        const uint64_t start = (floor > win_start) ? floor : win_start;
+        if (start >= end) return all;
 
-        std::string_view sv((const char*)raw, raw_len);
-        size_t pos = 0u;
-        while (pos < sv.size()) {
-            size_t nl = sv.find('\n', pos);
-            if (nl == std::string_view::npos) nl = sv.size();
-            std::string line(sv.substr(pos, nl - pos));
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            all.push_back(std::move(line));
-            pos = nl + 1u;
-        }
-        erim::snapshot::fs_free_buf(raw);
+        const uint64_t count = end - start;
+        const uint64_t begin =
+            (count > max_lines) ? (end - max_lines) : start;
+        all.reserve((size_t)(end - begin));
 
-        if (all.size() > max_lines) {
-            all.erase(
-                all.begin(), all.begin() + (ptrdiff_t)(all.size() - max_lines)
-            );
+        char buf[256];
+        for (uint64_t idx = begin; idx < end; ++idx) {
+            const RingSlot& slot = g_ring[idx % kRingCap];
+            const uint32_t s1    = slot.seq.load(std::memory_order_acquire);
+            if ((s1 & 1u) != 0u) continue;
+            const uint32_t n =
+                (slot.len < sizeof(buf)) ? slot.len : (uint32_t)(sizeof(buf) - 1u);
+            if (n > 0u) std::memcpy(buf, slot.text, n);
+            const uint32_t s2 = slot.seq.load(std::memory_order_acquire);
+            if (s1 != s2) continue;
+            all.emplace_back(buf, n);
         }
         return all;
     }

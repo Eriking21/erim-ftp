@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <new>
 #include <sstream>
 
 #include "ftp_ticket_io.hpp"
@@ -132,33 +133,97 @@ namespace erim::vfs
         return resolved;
     }
 
-    std::optional<VfsEntry> ChrootVfs::stat(std::string_view vpath) const {
+    void ChrootVfs::stat_async(
+        std::string_view vpath,
+        void (*cb)(void*, std::optional<VfsEntry>) noexcept,
+        void* ctx
+    ) const noexcept {
+        if (!cb) return;
         auto hp = resolve_host(vpath);
-        if (!hp) return std::nullopt;
+        if (!hp) {
+            cb(ctx, std::nullopt);
+            return;
+        }
 
-        const std::string hp_s = path_to_utf8(*hp);
-        erim::snapshot::FsStat st{};
-        if (!erim::ftp_io::file_stat(hp_s.c_str(), &st) || !st.exists)
-            return std::nullopt;
+        struct StatJob {
+            std::string hp_s;
+            std::string fname;
+            erim::snapshot::FsStat st{};
+            int32_t ok{0};
+            void (*cb)(void*, std::optional<VfsEntry>) noexcept {nullptr};
+            void* ctx{nullptr};
+        };
 
-        VfsEntry e;
-        e.name = path_to_utf8(hp->filename());
-        if (e.name.empty()) e.name = "/";
-        e.is_dir = st.is_dir;
-        e.size   = st.is_dir ? 0u : st.size;
-        e.mtime  = st.mtime_epoch_ns / 1000000000LL;
-        return e;
+        std::string fname = path_to_utf8(hp->filename());
+        if (fname.empty()) fname = "/";
+        auto* job = new (std::nothrow) StatJob{
+            path_to_utf8(*hp), std::move(fname), {}, 0, cb, ctx
+        };
+        if (!job) {
+            cb(ctx, std::nullopt);
+            return;
+        }
+
+        const bool sent =
+            erim::ftp_io::dispatch_file_then<erim::pool::FileTask::FileStat>(
+                erim::snapshot::FileStatReq{
+                    job->hp_s.c_str(), &job->st, &job->ok, nullptr
+                },
+                [](void* raw) noexcept {
+                    auto* j = (StatJob*)raw;
+                    std::optional<VfsEntry> res;
+                    if (j->ok != 0 && j->st.exists) {
+                        VfsEntry e;
+                        e.name   = std::move(j->fname);
+                        e.is_dir = j->st.is_dir;
+                        e.size   = j->st.is_dir ? 0u : j->st.size;
+                        e.mtime  = j->st.mtime_epoch_ns / 1000000000LL;
+                        res      = std::move(e);
+                    }
+                    auto fn = j->cb;
+                    void* c = j->ctx;
+                    delete j;
+                    if (fn) fn(c, std::move(res));
+                },
+                job
+            );
+        if (!sent) {
+            delete job;
+            cb(ctx, std::nullopt);
+        }
     }
 
-    std::vector<VfsEntry> ChrootVfs::list_dir(std::string_view vpath) const {
-        std::vector<VfsEntry> out;
+    void ChrootVfs::list_dir_async(
+        std::string_view vpath,
+        void (*cb)(void*, std::vector<VfsEntry>) noexcept,
+        void* ctx
+    ) const noexcept {
+        if (!cb) return;
         auto hp = resolve_host(vpath);
-        if (!hp) return out;
+        if (!hp) {
+            cb(ctx, {});
+            return;
+        }
 
-        const std::string hp_s = path_to_utf8(*hp);
-        auto cb                = [](void* ctx,
-                     const erim::snapshot::FsDirEntry& de) noexcept -> bool {
-            auto* vec = (std::vector<VfsEntry>*)ctx;
+        struct ListJob {
+            std::string hp_s;
+            std::vector<VfsEntry> out;
+            int32_t ok{0};
+            void (*cb)(void*, std::vector<VfsEntry>) noexcept {nullptr};
+            void* ctx{nullptr};
+        };
+
+        auto* job = new (std::nothrow)
+            ListJob{path_to_utf8(*hp), {}, 0, cb, ctx};
+        if (!job) {
+            cb(ctx, {});
+            return;
+        }
+
+        auto dir_cb = [](void* dctx,
+                         const erim::snapshot::FsDirEntry& de) noexcept
+            -> bool {
+            auto* vec = (std::vector<VfsEntry>*)dctx;
             VfsEntry ve;
             ve.name   = de.name;
             ve.is_dir = de.is_dir;
@@ -167,15 +232,34 @@ namespace erim::vfs
             vec->push_back(std::move(ve));
             return true;
         };
-        (void)erim::ftp_io::file_list_dir(hp_s.c_str(), cb, &out);
 
-        std::sort(
-            out.begin(), out.end(), [](const VfsEntry& a, const VfsEntry& b) {
-                if (a.is_dir != b.is_dir) return a.is_dir > b.is_dir;
-                return a.name < b.name;
-            }
-        );
-        return out;
+        const bool sent =
+            erim::ftp_io::dispatch_file_then<erim::pool::FileTask::FileListDir>(
+                erim::snapshot::FileListDirReq{
+                    job->hp_s.c_str(), dir_cb, &job->out, &job->ok, nullptr
+                },
+                [](void* raw) noexcept {
+                    auto* j = (ListJob*)raw;
+                    std::sort(
+                        j->out.begin(),
+                        j->out.end(),
+                        [](const VfsEntry& a, const VfsEntry& b) {
+                            if (a.is_dir != b.is_dir) return a.is_dir > b.is_dir;
+                            return a.name < b.name;
+                        }
+                    );
+                    auto entries = std::move(j->out);
+                    auto fn      = j->cb;
+                    void* c      = j->ctx;
+                    delete j;
+                    if (fn) fn(c, std::move(entries));
+                },
+                job
+            );
+        if (!sent) {
+            delete job;
+            cb(ctx, {});
+        }
     }
 
     std::string ChrootVfs::format_unix_ls_line(const VfsEntry& e) {

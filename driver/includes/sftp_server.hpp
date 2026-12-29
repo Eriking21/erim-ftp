@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <string>
 
@@ -13,4 +14,12 @@ namespace erim::server
         const ServerConfig& cfg,
         const std::function<void(bool, const std::string&)>& on_ready = {}
     );
-}
+
+    // Runs SFTP server with an optionally pre-loaded 32-byte Ed25519 host seed
+    // (pass nullptr to generate a fresh seed and persist asynchronously).
+    int run_sftp_server_with_seed(
+        const ServerConfig& cfg,
+        const uint8_t* host_seed_32,
+        const std::function<void(bool, const std::string&)>& on_ready = {}
+    );
+}  // namespace erim::server
