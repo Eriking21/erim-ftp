@@ -234,9 +234,7 @@ namespace erim::ftp_driver
                     erim::ftp_io::submit_snap_u64(
                         owner_key,
                         m_server_snap,
-                        static_cast<uint64_t>(
-                            reinterpret_cast<uintptr_t>(&m_cfg.server)
-                        )
+                        (uint64_t)(uintptr_t)&m_cfg.server
                     );
                 }
             }
@@ -526,9 +524,7 @@ namespace erim::ftp_driver
 
         FtpVirtualDevice* dev_from_snaps(const FtpSnaps& snaps) noexcept {
             if (!snaps.dev) return nullptr;
-            return reinterpret_cast<FtpVirtualDevice*>(
-                snaps.dev->pull<uint64_t>()
-            );
+            return (FtpVirtualDevice*)(uintptr_t)snaps.dev->pull<uint64_t>();
         }
 
         uint32_t ftp_start(FtpSnaps& snaps, Ticket* /*tk*/) noexcept {
@@ -551,8 +547,7 @@ namespace erim::ftp_driver
             auto* dev = dev_from_snaps(snaps);
             if (!dev || !tk) return 0u;
             dev->bind_snaps(snaps);
-            const auto* req =
-                static_cast<const FtpStatusReq*>(tk->value.ptr);
+            const auto* req = (const FtpStatusReq*)tk->value.ptr;
             if (!req) return 0u;
             dev->op_status(*req);
             return 1u;

@@ -7,14 +7,11 @@
 
 #include "net_socket.hpp"
 
-#if defined(_WIN32)
-#    include "tls_transport.win.hpp"
-#else
-#    include "tls_transport.unix.hpp"
-#endif
-
 namespace erim::tls
 {
+    struct TlsNativeContext;
+    struct TlsNativeConn;
+
     class TlsServerContext final {
        public:
         TlsServerContext();

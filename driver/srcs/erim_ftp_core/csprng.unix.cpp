@@ -1,7 +1,5 @@
-#pragma once
+#include "erim_crypto/csprng.hpp"
 
-#include <cstddef>
-#include <cstdint>
 #include <stdexcept>
 
 #if defined(__linux__)
@@ -12,7 +10,7 @@
 
 namespace erim::crypto
 {
-    inline void random_bytes(uint8_t* out, size_t len) {
+    void random_bytes(uint8_t* out, size_t len) {
         if (len == 0u) return;
 #if defined(__linux__)
         size_t done = 0u;

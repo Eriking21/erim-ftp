@@ -3,8 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#if defined(_WIN32)
-#    include "csprng.win.hpp"
-#else
-#    include "csprng.unix.hpp"
-#endif
+namespace erim::crypto
+{
+    void random_bytes(uint8_t* out, size_t len);
+}  // namespace erim::crypto
