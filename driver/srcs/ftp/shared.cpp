@@ -383,7 +383,6 @@ namespace erim::ftp_driver
                         (uint8_t)m_state.load(std::memory_order_acquire);
                 if (req.out_done) {
                     req.out_done->store(1u, std::memory_order_release);
-                    erim::pool::platform::wake_one_u32(*req.out_done);
                 }
                 return step_jump<FtpStatusReq>::Success;
             }
