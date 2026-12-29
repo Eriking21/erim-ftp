@@ -39,7 +39,7 @@ namespace erim::ftp_driver
         using erim::snapshot::SelfEntry;
         using erim::snapshot::Snap;
         using erim::snapshot::SubEntry;
-        using erim::snapshot::Unified_t;
+        using erim::unified::Unit;
         using erim::snapshot::VirtualDevice;
 
         enum class FtpMode : uint8_t { Ftp = 0u, Ftps = 1u, Sftp = 2u };
@@ -401,8 +401,8 @@ namespace erim::ftp_driver
             }
 
             void pull(SelfEntry*) {}
-            void push(SelfEntry*, Unified_t) {}
-            void push(SubEntry*, Unified_t) {}
+            void push(SelfEntry*, Unit) {}
+            void push(SubEntry*, Unit) {}
 
             void sync() {
                 const State st = m_state.load(std::memory_order_acquire);

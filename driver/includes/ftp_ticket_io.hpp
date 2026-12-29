@@ -9,7 +9,7 @@
 #include <string_view>
 #include <utility>
 
-#include "snapshot.hxx"
+#include "unified.hxx"
 
 namespace erim::ftp_io
 {
@@ -121,12 +121,12 @@ namespace erim::ftp_io
                     1u
                 ),
                      .idx   = (1u << 8u) | 1u,
-                     .value = erim::pool::Unified_t::zero()
+                     .value = erim::unified::Unit::zero()
             };
             sr->r[2] = erim::pool::Ticket{
                 .head  = erim::pool::Ticket::Head::make(erim::pool::ServiceId::Noop),
                 .idx   = 0u,
-                .value = erim::pool::Unified_t::zero()
+                .value = erim::unified::Unit::zero()
             };
             sr->r.store(pid);
             return true;
@@ -152,12 +152,12 @@ namespace erim::ftp_io
                 st.cb_run_job
             ),
             .idx   = (1u << 8u) | 1u,
-            .value = erim::pool::Unified_t::zero()
+            .value = erim::unified::Unit::zero()
         };
         base[4u] = erim::pool::Ticket{
             .head  = erim::pool::Ticket::Head::make(erim::pool::ServiceId::Noop),
             .idx   = 3u,
-            .value = erim::pool::Unified_t::zero()
+            .value = erim::unified::Unit::zero()
         };
         const erim::pool::Ticket master{
             .head    = erim::pool::Ticket::Head::make(
@@ -208,14 +208,14 @@ namespace erim::ftp_io
                     0u
                 ),
                 .idx   = ((kFileSlots & 0xFFu) << 8u),
-                .value = erim::pool::Unified_t::zero()
+                .value = erim::unified::Unit::zero()
             };
             if constexpr (kInlineInValue) {
                 std::memcpy(&dst[0].value, &req, sizeof(ReqT));
             }
             else {
                 dst[0].value =
-                    erim::pool::Unified_t::from_u32((uint32_t)sizeof(ReqT));
+                    erim::unified::Unit::from_u32((uint32_t)sizeof(ReqT));
                 std::memcpy(dst + 1u, &req, sizeof(ReqT));
                 constexpr size_t kTail =
                     (size_t)(kFileSlots - 1u) * 16u - sizeof(ReqT);
@@ -265,12 +265,12 @@ namespace erim::ftp_io
                     1u
                 ),
                             .idx   = (1u << 8u) | (kContIdx & 0xFFu),
-                            .value = erim::pool::Unified_t::zero()
+                            .value = erim::unified::Unit::zero()
             };
             sr->r[kContIdx + 1u] = erim::pool::Ticket{
                 .head  = erim::pool::Ticket::Head::make(erim::pool::ServiceId::Noop),
                 .idx   = 0u,
-                .value = erim::pool::Unified_t::zero()
+                .value = erim::unified::Unit::zero()
             };
             sr->r.store(erim::pool::FILE_POOL);
             return true;
@@ -309,12 +309,12 @@ namespace erim::ftp_io
                 st.cb_run_job
             ),
             .idx   = (1u << 8u) | ((kContPos - 2u) & 0xFFu),
-            .value = erim::pool::Unified_t::zero()
+            .value = erim::unified::Unit::zero()
         };
         base[kNoopPos] = erim::pool::Ticket{
             .head  = erim::pool::Ticket::Head::make(erim::pool::ServiceId::Noop),
             .idx   = kNoopPos - 1u,
-            .value = erim::pool::Unified_t::zero()
+            .value = erim::unified::Unit::zero()
         };
         const erim::pool::Ticket master{
             .head = erim::pool::Ticket::Head::make(
@@ -385,7 +385,7 @@ namespace erim::ftp_io
             erim::pool::FILE_POOL,
             1u
         );
-        tk.value = erim::pool::Unified_t::from_ptr(handle);
+        tk.value = erim::unified::Unit::from_ptr(handle);
         erim::pool::pool(erim::pool::FILE_POOL).store(tk);
     }
 
@@ -401,7 +401,7 @@ namespace erim::ftp_io
                 erim::snapshot::SnapWriteReq{
                     snap,
                     nullptr,
-                    erim::pool::Unified_t::from_u8(v ? 1u : 0u),
+                    erim::unified::Unit::from_u8(v ? 1u : 0u),
                     owner_key,
                     nullptr,
                     nullptr
@@ -422,7 +422,7 @@ namespace erim::ftp_io
                 erim::snapshot::SnapWriteReq{
                     snap,
                     nullptr,
-                    erim::pool::Unified_t::from_u32(v),
+                    erim::unified::Unit::from_u32(v),
                     owner_key,
                     nullptr,
                     nullptr
@@ -443,7 +443,7 @@ namespace erim::ftp_io
                 erim::snapshot::SnapWriteReq{
                     snap,
                     nullptr,
-                    erim::pool::Unified_t::from_u64(v),
+                    erim::unified::Unit::from_u64(v),
                     owner_key,
                     nullptr,
                     nullptr
