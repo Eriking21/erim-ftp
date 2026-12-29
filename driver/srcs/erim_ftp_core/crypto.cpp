@@ -717,6 +717,13 @@ namespace erim::crypto
         m_ks_offset = 16;
     }
 
+    void Aes256Ctr::wipe() noexcept {
+        secure_wipe(m_rk, sizeof(m_rk));
+        secure_wipe(m_counter, sizeof(m_counter));
+        secure_wipe(m_keystream, sizeof(m_keystream));
+        m_ks_offset = 16;
+    }
+
     void Aes256Ctr::increment_counter() noexcept {
         for (int i = 15; i >= 0; --i) {
             m_counter[i] = (uint8_t)(m_counter[i] + 1u);

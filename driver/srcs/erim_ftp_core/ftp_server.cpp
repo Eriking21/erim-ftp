@@ -198,7 +198,8 @@ namespace erim::server
         // Pure-Ticket Async Continuation FTP Client Session
         // Never waits on FILE_POOL; chains ServiceId::File -> ftp_pool callback.
         struct FtpClientSession {
-            const ServerConfig& cfg;
+            ServerConfig cfg;
+            std::shared_ptr<erim::tls::TlsServerContext> tls_ctx;
             std::string peer_ip;
             std::string_view proto;
             std::shared_ptr<std::atomic<uint32_t>> pasv_cursor;
@@ -223,18 +224,19 @@ namespace erim::server
             FtpClientSession(
                 erim::net::SocketHandle cfd,
                 std::string pip,
-                const ServerConfig& c,
-                erim::tls::TlsServerContext* tls_ctx,
+                ServerConfig c,
+                std::shared_ptr<erim::tls::TlsServerContext> tctx,
                 std::shared_ptr<std::atomic<uint32_t>> pcur
             )
-                : cfg(c),
+                : cfg(std::move(c)),
+                  tls_ctx(std::move(tctx)),
                   peer_ip(std::move(pip)),
-                  proto(c.use_ftps ? "FTPS" : "FTP"),
+                  proto(cfg.use_ftps ? "FTPS" : "FTP"),
                   pasv_cursor(std::move(pcur)),
                   ctrl(cfd),
-                  s{c,
-                    erim::vfs::ChrootVfs(c.root_dir, false),
-                    tls_ctx,
+                  s{cfg,
+                    erim::vfs::ChrootVfs(cfg.root_dir, false),
+                    tls_ctx.get(),
                     erim::net::get_socket_local_ip(cfd),
                     false,
                     {},
@@ -256,6 +258,7 @@ namespace erim::server
                     data_ch->close();
                     data_ch.reset();
                 }
+                erim::ftp_io::release_client_slot();
             }
 
             static void start_thunk(void* raw) noexcept {
@@ -427,7 +430,17 @@ namespace erim::server
                     self->resume_loop();
                     return;
                 }
-                self->io_buf.resize(65536u);
+                try {
+                    self->io_buf.resize(65536u);
+                } catch (...) {
+                    erim::ftp_io::file_close_async(self->file_handle);
+                    self->file_handle = nullptr;
+                    self->data_ch->close();
+                    self->data_ch.reset();
+                    self->ctrl.send_str("451 Out of memory.\r\n");
+                    self->resume_loop();
+                    return;
+                }
                 self->retr_read_next();
             }
 
@@ -500,7 +513,17 @@ namespace erim::server
                     self->resume_loop();
                     return;
                 }
-                self->io_buf.resize(65536u);
+                try {
+                    self->io_buf.resize(65536u);
+                } catch (...) {
+                    erim::ftp_io::file_close_async(self->file_handle);
+                    self->file_handle = nullptr;
+                    self->data_ch->close();
+                    self->data_ch.reset();
+                    self->ctrl.send_str("451 Out of memory.\r\n");
+                    self->resume_loop();
+                    return;
+                }
                 self->io_offset = (self->pending_cmd == "APPE") ? -1 : 0;
                 self->stor_recv_next();
             }
@@ -890,9 +913,10 @@ namespace erim::server
                     }
                     else if (cmd == "PORT") {
                         int h1 = 0, h2 = 0, h3 = 0, h4 = 0, p1 = 0, p2 = 0;
+                        char trailing = '\0';
                         if (std::sscanf(
-                                arg.c_str(), "%d,%d,%d,%d,%d,%d", &h1, &h2,
-                                &h3, &h4, &p1, &p2
+                                arg.c_str(), "%d,%d,%d,%d,%d,%d%c", &h1, &h2,
+                                &h3, &h4, &p1, &p2, &trailing
                             ) == 6
                             && h1 >= 0 && h1 <= 255 && h2 >= 0 && h2 <= 255
                             && h3 >= 0 && h3 <= 255 && h4 >= 0 && h4 <= 255
@@ -903,8 +927,8 @@ namespace erim::server
                                 + std::to_string(h4);
                             const uint16_t port_num =
                                 (uint16_t)((p1 << 8) | p2);
-                            if (port_num < 1024u
-                                || (!peer_ip.empty() && port_host != peer_ip)) {
+                            if (port_num < 1024u || peer_ip.empty()
+                                || port_host != peer_ip) {
                                 ctrl.send_str(
                                     "504 PORT host/port rejected.\r\n"
                                 );
@@ -1187,9 +1211,9 @@ namespace erim::server
     ) {
         erim::net::NetGuard net_guard;
 
-        std::unique_ptr<erim::tls::TlsServerContext> tls_ctx;
+        std::shared_ptr<erim::tls::TlsServerContext> tls_ctx;
         if (cfg.use_ftps) {
-            tls_ctx = std::make_unique<erim::tls::TlsServerContext>();
+            tls_ctx = std::make_shared<erim::tls::TlsServerContext>();
             std::string tls_err;
             if (!tls_ctx->initialize(tls_err)) {
                 if (on_ready)
@@ -1212,7 +1236,7 @@ namespace erim::server
         if (on_ready) on_ready(true, "");
 
         auto pasv_cursor = std::make_shared<std::atomic<uint32_t>>(0u);
-        (void)erim::ftp_io::ensure_ftp_pool(1u);
+        (void)erim::ftp_io::ensure_ftp_pool(2u);
 
         while (!erim::proc::is_stop_requested()) {
             std::string peer_ip;
@@ -1220,10 +1244,19 @@ namespace erim::server
                 erim::net::accept_with_timeout(listen_fd, 250, &peer_ip);
             if (cfd == erim::net::kInvalidSocket) continue;
 
+            if (!erim::ftp_io::try_acquire_client_slot()) {
+                static constexpr std::string_view kBusy =
+                    "421 Too many concurrent connections.\r\n";
+                (void)erim::net::send_all(cfd, kBusy.data(), kBusy.size());
+                erim::net::close_socket(cfd);
+                continue;
+            }
+
             auto* sess = new (std::nothrow) FtpClientSession(
-                cfd, std::move(peer_ip), cfg, tls_ctx.get(), pasv_cursor
+                cfd, std::move(peer_ip), cfg, tls_ctx, pasv_cursor
             );
             if (!sess) {
+                erim::ftp_io::release_client_slot();
                 erim::net::close_socket(cfd);
                 continue;
             }

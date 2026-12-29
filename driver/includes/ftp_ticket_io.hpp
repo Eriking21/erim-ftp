@@ -18,10 +18,15 @@ namespace erim::ftp_io
         void* ctx{nullptr};
     };
 
+    inline constexpr uint32_t kMaxFtpPoolThreads    = 16u;
+    inline constexpr uint32_t kMaxConcurrentClients = 15u;
+
     namespace detail
     {
         struct FtpIoState {
             std::atomic<erim::unified::PoolId> ftp_pool{erim::unified::AUTO_POOL};
+            std::atomic<uint32_t> started_threads{0u};
+            std::atomic<uint32_t> active_clients{0u};
             void* const* self_cbs{nullptr};
             uint8_t cb_run_job{0u};
         };
@@ -31,6 +36,37 @@ namespace erim::ftp_io
             return g_st;
         }
     }  // namespace detail
+
+    [[nodiscard]] inline bool try_acquire_client_slot() noexcept {
+        auto& st     = detail::state();
+        uint32_t cur = st.active_clients.load(std::memory_order_acquire);
+        for (;;) {
+            if (cur >= kMaxConcurrentClients) return false;
+            if (st.active_clients.compare_exchange_weak(
+                    cur, cur + 1u, std::memory_order_acq_rel,
+                    std::memory_order_acquire
+                )) {
+                return true;
+            }
+        }
+    }
+
+    inline void release_client_slot() noexcept {
+        auto& st     = detail::state();
+        uint32_t cur = st.active_clients.load(std::memory_order_acquire);
+        while (cur > 0u) {
+            if (st.active_clients.compare_exchange_weak(
+                    cur, cur - 1u, std::memory_order_acq_rel,
+                    std::memory_order_acquire
+                )) {
+                return;
+            }
+        }
+    }
+
+    [[nodiscard]] inline uint32_t active_client_count() noexcept {
+        return detail::state().active_clients.load(std::memory_order_acquire);
+    }
 
     inline void
     set_driver_dispatch(void* const* self_cbs, uint8_t cb_run_job) noexcept {
@@ -66,9 +102,23 @@ namespace erim::ftp_io
             }
             st.ftp_pool.store(pid, std::memory_order_release);
         }
-        auto& p = erim::unified::pool(pid);
-        if (p.get_readers() < min_threads) {
-            p.start(min_threads - p.get_readers());
+        const uint32_t clamped =
+            (min_threads <= kMaxFtpPoolThreads) ? min_threads
+                                                : kMaxFtpPoolThreads;
+        auto& p            = erim::unified::pool(pid);
+        const uint32_t cur = p.get_readers();
+        if (cur >= clamped) return pid;
+
+        uint32_t started = st.started_threads.load(std::memory_order_acquire);
+        while (started < clamped) {
+            if (st.started_threads.compare_exchange_weak(
+                    started, clamped, std::memory_order_acq_rel,
+                    std::memory_order_acquire
+                )) {
+                const uint32_t live = p.get_readers();
+                if (live < clamped) p.start(clamped - live);
+                break;
+            }
         }
         return pid;
     }
@@ -79,8 +129,11 @@ namespace erim::ftp_io
         auto* box = new (std::nothrow) FtpJobBox{fn, ctx};
         if (!box) return false;
 
-        const erim::unified::PoolId pid = ensure_ftp_pool(1u);
-        erim::unified::pool(pid).add_threads(1u);
+        const uint32_t active           = active_client_count();
+        const uint32_t want             = (active < kMaxFtpPoolThreads)
+                                              ? (active + 1u)
+                                              : kMaxFtpPoolThreads;
+        const erim::unified::PoolId pid = ensure_ftp_pool(want);
 
         const auto& st        = detail::state();
         const bool pinned_drv = (st.self_cbs != nullptr && st.cb_run_job != 0u);

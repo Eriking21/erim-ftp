@@ -64,7 +64,12 @@ namespace erim::vfs
     }  // namespace
 
     ChrootVfs::ChrootVfs(std::filesystem::path root_dir, bool allow_write)
-        : m_root(root_dir.lexically_normal()), m_allow_write(allow_write) {}
+        : m_root(root_dir.lexically_normal()), m_allow_write(allow_write) {
+        while (!m_root.empty() && m_root.filename().empty()
+               && m_root != m_root.root_path()) {
+            m_root = m_root.parent_path();
+        }
+    }
 
     std::string ChrootVfs::normalize_virtual(
         std::string_view cwd, std::string_view input
@@ -115,6 +120,7 @@ namespace erim::vfs
 
     std::optional<std::filesystem::path>
     ChrootVfs::resolve_host(std::string_view vpath) const {
+        if (m_root.empty()) return std::nullopt;
         for (char c : vpath) {
             if (c == '\0' || c == ':') return std::nullopt;
         }

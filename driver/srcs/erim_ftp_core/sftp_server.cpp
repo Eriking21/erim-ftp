@@ -153,6 +153,13 @@ namespace erim::server
                 return m_buf;
             }
 
+            void wipe() noexcept {
+                if (!m_buf.empty()) {
+                    erim::crypto::secure_wipe(m_buf.data(), m_buf.size());
+                    m_buf.clear();
+                }
+            }
+
            private:
             std::vector<uint8_t> m_buf;
         };
@@ -333,7 +340,7 @@ namespace erim::server
                 }
             }
             for (const auto& r : rules) {
-                if (r.is_wildcard_pass() || r.is_anonymous()) {
+                if (r.is_anonymous()) {
                     allow_write_out = r.allow_write;
                     return true;
                 }
@@ -344,6 +351,12 @@ namespace erim::server
         class SshTransport final {
            public:
             explicit SshTransport(erim::net::SocketHandle fd) : m_fd(fd) {}
+            ~SshTransport() noexcept {
+                m_cipher_c2s.wipe();
+                m_cipher_s2c.wipe();
+                erim::crypto::secure_wipe(m_mac_c2s.data(), m_mac_c2s.size());
+                erim::crypto::secure_wipe(m_mac_s2c.data(), m_mac_s2c.size());
+            }
 
             bool send_packet(std::span<const uint8_t> payload) {
                 size_t block_size = m_enc_s2c ? 16u : 8u;
@@ -510,7 +523,7 @@ namespace erim::server
         struct SftpClientSession {
             erim::net::SocketHandle cfd;
             std::string peer_ip;
-            const ServerConfig& cfg;
+            ServerConfig cfg;
             HostKeyPair host_key;
             SshTransport ssh;
             erim::vfs::ChrootVfs vfs;
@@ -555,15 +568,15 @@ namespace erim::server
             SftpClientSession(
                 erim::net::SocketHandle fd,
                 std::string pip,
-                const ServerConfig& c,
+                ServerConfig c,
                 HostKeyPair hk
             )
                 : cfd(fd),
                   peer_ip(std::move(pip)),
-                  cfg(c),
+                  cfg(std::move(c)),
                   host_key(hk),
                   ssh(fd),
-                  vfs(c.root_dir, false) {
+                  vfs(cfg.root_dir, false) {
                 for (const auto& rule : cfg.users) {
                     if (rule.is_wildcard_pass()) {
                         has_wildcard_pass = true;
@@ -574,10 +587,14 @@ namespace erim::server
 
             ~SftpClientSession() {
                 m_handles.clear();
+                erim::crypto::secure_wipe(
+                    host_key.seed.data(), host_key.seed.size()
+                );
                 if (cfd != erim::net::kInvalidSocket) {
                     erim::net::close_socket(cfd);
                     cfd = erim::net::kInvalidSocket;
                 }
+                erim::ftp_io::release_client_slot();
             }
 
             static std::vector<uint8_t>
@@ -687,19 +704,25 @@ namespace erim::server
                 }
 
                 std::string client_ver;
-                while (true) {
-                    client_ver.clear();
-                    char ch = 0;
-                    while (client_ver.size() < 256) {
-                        int64_t n = erim::net::recv_some(cfd, &ch, 1);
-                        if (n <= 0) {
-                            delete this;
-                            return;
+                try {
+                    client_ver.reserve(256u);
+                    while (true) {
+                        client_ver.clear();
+                        char ch = 0;
+                        while (client_ver.size() < 256) {
+                            int64_t n = erim::net::recv_some(cfd, &ch, 1);
+                            if (n <= 0) {
+                                delete this;
+                                return;
+                            }
+                            if (ch == '\n') break;
+                            if (ch != '\r') client_ver.push_back(ch);
                         }
-                        if (ch == '\n') break;
-                        if (ch != '\r') client_ver.push_back(ch);
+                        if (client_ver.rfind("SSH-2.0-", 0) == 0) break;
                     }
-                    if (client_ver.rfind("SSH-2.0-", 0) == 0) break;
+                } catch (...) {
+                    delete this;
+                    return;
                 }
 
                 ByteWriter kex_s;
@@ -758,10 +781,12 @@ namespace erim::server
                 erim::crypto::Key32 q_s = erim::crypto::x25519_public_key(e_priv);
                 erim::crypto::Key32 shared_k =
                     erim::crypto::x25519_scalarmult(e_priv, q_c);
+                erim::crypto::secure_wipe(e_priv.data(), e_priv.size());
 
                 uint8_t non_zero = 0;
                 for (uint8_t b : shared_k) non_zero |= b;
                 if (non_zero == 0) {
+                    erim::crypto::secure_wipe(shared_k.data(), shared_k.size());
                     delete this;
                     return;
                 }
@@ -772,6 +797,7 @@ namespace erim::server
 
                 ByteWriter mpint_k;
                 mpint_k.put_mpint(shared_k);
+                erim::crypto::secure_wipe(shared_k.data(), shared_k.size());
 
                 ByteWriter h_in;
                 h_in.put_str(client_ver);
@@ -836,16 +862,34 @@ namespace erim::server
                 std::memcpy(mac_c2s.data(), mac_c2s_v.data(), 32);
                 std::memcpy(mac_s2c.data(), mac_s2c_v.data(), 32);
 
+                auto wipe_kex_material = [&]() noexcept {
+                    mpint_k.wipe();
+                    erim::crypto::secure_wipe(iv_c2s_v.data(), iv_c2s_v.size());
+                    erim::crypto::secure_wipe(iv_s2c_v.data(), iv_s2c_v.size());
+                    erim::crypto::secure_wipe(key_c2s_v.data(), key_c2s_v.size());
+                    erim::crypto::secure_wipe(key_s2c_v.data(), key_s2c_v.size());
+                    erim::crypto::secure_wipe(mac_c2s_v.data(), mac_c2s_v.size());
+                    erim::crypto::secure_wipe(mac_s2c_v.data(), mac_s2c_v.size());
+                    erim::crypto::secure_wipe(iv_c2s.data(), iv_c2s.size());
+                    erim::crypto::secure_wipe(iv_s2c.data(), iv_s2c.size());
+                    erim::crypto::secure_wipe(key_c2s.data(), key_c2s.size());
+                    erim::crypto::secure_wipe(key_s2c.data(), key_s2c.size());
+                    erim::crypto::secure_wipe(mac_c2s.data(), mac_c2s.size());
+                    erim::crypto::secure_wipe(mac_s2c.data(), mac_s2c.size());
+                };
+
                 ssh.enable_s2c(key_s2c, iv_s2c, mac_s2c);
 
                 while (true) {
                     if (!ssh.recv_packet(pkt)) {
+                        wipe_kex_material();
                         delete this;
                         return;
                     }
                     if (!pkt.empty() && pkt[0] == SSH_MSG_NEWKEYS) break;
                 }
                 ssh.enable_c2s(key_c2s, iv_c2s, mac_c2s);
+                wipe_kex_material();
 
                 resume_ssh_loop();
             }
@@ -856,7 +900,10 @@ namespace erim::server
                     delete this;
                     return;
                 }
-                process_sftp_rx();
+                const bool cont_ssh = process_sftp_rx();
+                if (cont_ssh) {
+                    resume_ssh_loop();
+                }
             }
 
             static void on_realpath_stat(
@@ -922,10 +969,19 @@ namespace erim::server
                 oh.dir_entries = std::move(entries);
                 oh.dir_index   = 0;
 
+                const std::string hid = self->alloc_handle(std::move(oh));
+                if (hid.empty()) {
+                    auto resp = make_status(
+                        self->pending_req_id, SSH_FX_FAILURE,
+                        "Too many open handles"
+                    );
+                    self->finish_sftp_op(resp);
+                    return;
+                }
                 ByteWriter w;
                 w.put_u8(SSH_FXP_HANDLE);
                 w.put_u32(self->pending_req_id);
-                w.put_str(self->alloc_handle(std::move(oh)));
+                w.put_str(hid);
                 self->finish_sftp_op(w.data());
             }
 
@@ -1003,10 +1059,19 @@ namespace erim::server
                 oh.file.reset(self->fs_handle);
                 self->fs_handle = nullptr;
 
+                const std::string hid = self->alloc_handle(std::move(oh));
+                if (hid.empty()) {
+                    auto resp = make_status(
+                        self->pending_req_id, SSH_FX_FAILURE,
+                        "Too many open handles"
+                    );
+                    self->finish_sftp_op(resp);
+                    return;
+                }
                 ByteWriter w;
                 w.put_u8(SSH_FXP_HANDLE);
                 w.put_u32(self->pending_req_id);
-                w.put_str(self->alloc_handle(std::move(oh)));
+                w.put_str(hid);
                 self->finish_sftp_op(w.data());
             }
 
@@ -1106,8 +1171,9 @@ namespace erim::server
                 }
             }
 
-            // ── SFTP Packet Loop (pauses & returns on any FILE_POOL op) ─────
-            void process_sftp_rx(bool* out_continue = nullptr) noexcept {
+            // ── SFTP Packet Loop (pauses & returns false on any FILE_POOL op
+            //    or disconnect; returns true when caller should continue SSH) ─
+            bool process_sftp_rx() noexcept {
                 while (m_rx.size() >= 4u) {
                     uint32_t len = ((uint32_t)(m_rx[0]) << 24)
                                    | ((uint32_t)(m_rx[1]) << 16)
@@ -1139,7 +1205,7 @@ namespace erim::server
                         w.put_u32(3);
                         if (!send_sftp_response(w.data())) {
                             delete this;
-                            return;
+                            return false;
                         }
                         continue;
                     }
@@ -1154,14 +1220,14 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Bad packet"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
                         pending_req_id = req_id;
                         pending_norm   = vfs.normalize_virtual("/", p);
                         vfs.stat_async(pending_norm, &on_realpath_stat, this);
-                        return;
+                        return false;
                     }
 
                     if (type == SSH_FXP_STAT || type == SSH_FXP_LSTAT) {
@@ -1171,14 +1237,14 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Bad packet"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
                         pending_req_id = req_id;
                         pending_norm   = vfs.normalize_virtual("/", p);
                         vfs.stat_async(pending_norm, &on_stat_done, this);
-                        return;
+                        return false;
                     }
 
                     if (type == SSH_FXP_FSTAT) {
@@ -1188,7 +1254,7 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Bad packet"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1198,13 +1264,13 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Invalid handle"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
                         pending_req_id = req_id;
                         vfs.stat_async(it->second.vpath, &on_stat_done, this);
-                        return;
+                        return false;
                     }
 
                     if (type == SSH_FXP_OPENDIR) {
@@ -1214,14 +1280,14 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Bad packet"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
                         pending_req_id = req_id;
                         pending_norm   = vfs.normalize_virtual("/", p);
                         vfs.stat_async(pending_norm, &on_opendir_stat, this);
-                        return;
+                        return false;
                     }
 
                     if (type == SSH_FXP_READDIR) {
@@ -1231,7 +1297,7 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Bad packet"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1241,7 +1307,7 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Invalid dir handle"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1251,7 +1317,7 @@ namespace erim::server
                                     req_id, SSH_FX_EOF, "End of directory"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1278,7 +1344,7 @@ namespace erim::server
                         }
                         if (!send_sftp_response(w.data())) {
                             delete this;
-                            return;
+                            return false;
                         }
                         continue;
                     }
@@ -1291,7 +1357,7 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Bad packet"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1306,7 +1372,7 @@ namespace erim::server
                                     "Read-only mode"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1318,7 +1384,7 @@ namespace erim::server
                                     "Invalid path"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1341,12 +1407,12 @@ namespace erim::server
                                 &on_open_stat,
                                 this
                             );
-                        if (sent) return;
+                        if (sent) return false;
                         if (!send_sftp_response(make_status(
                                 req_id, SSH_FX_FAILURE, "Cannot open file"
                             ))) {
                             delete this;
-                            return;
+                            return false;
                         }
                         continue;
                     }
@@ -1361,7 +1427,7 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Bad packet"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1374,13 +1440,23 @@ namespace erim::server
                                     "Invalid file handle or offset"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
                         const size_t to_read = std::min<size_t>(rlen, 32768u);
                         pending_req_id       = req_id;
-                        fs_read_buf.resize(to_read);
+                        try {
+                            fs_read_buf.resize(to_read);
+                        } catch (...) {
+                            if (!send_sftp_response(make_status(
+                                    req_id, SSH_FX_FAILURE, "Out of memory"
+                                ))) {
+                                delete this;
+                                return false;
+                            }
+                            continue;
+                        }
                         fs_io_bytes = 0u;
                         fs_ok       = 0;
                         const bool sent =
@@ -1400,12 +1476,12 @@ namespace erim::server
                                 &on_read_done,
                                 this
                             );
-                        if (sent) return;
+                        if (sent) return false;
                         if (!send_sftp_response(
                                 make_status(req_id, SSH_FX_EOF, "EOF")
                             )) {
                             delete this;
-                            return;
+                            return false;
                         }
                         continue;
                     }
@@ -1417,7 +1493,7 @@ namespace erim::server
                                     "Read-only mode"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1430,7 +1506,7 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Bad packet"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1443,7 +1519,7 @@ namespace erim::server
                                     "Invalid file handle or offset"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1452,7 +1528,7 @@ namespace erim::server
                                     make_status(req_id, SSH_FX_OK, "OK")
                                 )) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1476,12 +1552,12 @@ namespace erim::server
                                 &on_write_done,
                                 this
                             );
-                        if (sent) return;
+                        if (sent) return false;
                         if (!send_sftp_response(make_status(
                                 req_id, SSH_FX_FAILURE, "Write failed"
                             ))) {
                             delete this;
-                            return;
+                            return false;
                         }
                         continue;
                     }
@@ -1493,7 +1569,7 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Bad packet"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1502,7 +1578,7 @@ namespace erim::server
                                 make_status(req_id, SSH_FX_OK, "OK")
                             )) {
                             delete this;
-                            return;
+                            return false;
                         }
                         continue;
                     }
@@ -1514,7 +1590,7 @@ namespace erim::server
                                     "Read-only mode"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1524,7 +1600,7 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Bad packet"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1535,7 +1611,7 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Remove failed"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1555,12 +1631,12 @@ namespace erim::server
                                 &on_remove_stat,
                                 this
                             );
-                        if (sent) return;
+                        if (sent) return false;
                         if (!send_sftp_response(make_status(
                                 req_id, SSH_FX_FAILURE, "Remove failed"
                             ))) {
                             delete this;
-                            return;
+                            return false;
                         }
                         continue;
                     }
@@ -1572,7 +1648,7 @@ namespace erim::server
                                     "Read-only mode"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1582,7 +1658,7 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Bad packet"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1593,7 +1669,7 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Mkdir failed"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1609,12 +1685,12 @@ namespace erim::server
                             &on_status_bool_done,
                             this
                         );
-                        if (sent) return;
+                        if (sent) return false;
                         if (!send_sftp_response(make_status(
                                 req_id, SSH_FX_FAILURE, "Mkdir failed"
                             ))) {
                             delete this;
-                            return;
+                            return false;
                         }
                         continue;
                     }
@@ -1626,7 +1702,7 @@ namespace erim::server
                                     "Read-only mode"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1636,7 +1712,7 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Bad packet"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1647,7 +1723,7 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Rmdir failed"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1667,12 +1743,12 @@ namespace erim::server
                                 &on_rmdir_stat,
                                 this
                             );
-                        if (sent) return;
+                        if (sent) return false;
                         if (!send_sftp_response(make_status(
                                 req_id, SSH_FX_FAILURE, "Rmdir failed"
                             ))) {
                             delete this;
-                            return;
+                            return false;
                         }
                         continue;
                     }
@@ -1684,7 +1760,7 @@ namespace erim::server
                                     "Read-only mode"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1694,7 +1770,7 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Bad packet"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1707,7 +1783,7 @@ namespace erim::server
                                     req_id, SSH_FX_FAILURE, "Rename failed"
                                 ))) {
                                 delete this;
-                                return;
+                                return false;
                             }
                             continue;
                         }
@@ -1728,12 +1804,12 @@ namespace erim::server
                             &on_status_bool_done,
                             this
                         );
-                        if (sent) return;
+                        if (sent) return false;
                         if (!send_sftp_response(make_status(
                                 req_id, SSH_FX_FAILURE, "Rename failed"
                             ))) {
                             delete this;
-                            return;
+                            return false;
                         }
                         continue;
                     }
@@ -1746,7 +1822,7 @@ namespace erim::server
                                 vfs.can_write() ? "OK" : "Read-only mode"
                             ))) {
                             delete this;
-                            return;
+                            return false;
                         }
                         continue;
                     }
@@ -1756,15 +1832,11 @@ namespace erim::server
                             "Unsupported operation"
                         ))) {
                         delete this;
-                        return;
+                        return false;
                     }
                 }
 
-                if (out_continue) {
-                    *out_continue = true;
-                    return;
-                }
-                resume_ssh_loop();
+                return true;
             }
 
             // ── Main SSH Packet Loop ────────────────────────────────────────
@@ -2017,10 +2089,18 @@ namespace erim::server
                             rx_consumed = 0;
                         }
 
-                        m_rx.insert(m_rx.end(), data.begin(), data.end());
-                        bool cont_ssh = false;
-                        process_sftp_rx(&cont_ssh);
-                        if (cont_ssh) continue;
+                        static constexpr size_t kMaxRxBufferBytes =
+                            2u * 1024u * 1024u;
+                        if (data.size() > kMaxRxBufferBytes
+                            || m_rx.size() > kMaxRxBufferBytes - data.size()) {
+                            break;
+                        }
+                        try {
+                            m_rx.insert(m_rx.end(), data.begin(), data.end());
+                        } catch (...) {
+                            break;
+                        }
+                        if (process_sftp_rx()) continue;
                         return;
                     }
 
@@ -2060,6 +2140,9 @@ namespace erim::server
         erim::net::SocketHandle listen_fd =
             erim::net::create_listen_socket(cfg.bind_host, cfg.port, 64);
         if (listen_fd == erim::net::kInvalidSocket) {
+            erim::crypto::secure_wipe(
+                host_key.seed.data(), host_key.seed.size()
+            );
             if (on_ready) {
                 on_ready(
                     false, "Failed to bind port " + std::to_string(cfg.port)
@@ -2070,16 +2153,22 @@ namespace erim::server
 
         if (on_ready) on_ready(true, "");
 
-        (void)erim::ftp_io::ensure_ftp_pool(1u);
+        (void)erim::ftp_io::ensure_ftp_pool(2u);
         while (!erim::proc::is_stop_requested()) {
             std::string peer_ip;
             erim::net::SocketHandle cfd =
                 erim::net::accept_with_timeout(listen_fd, 250, &peer_ip);
             if (cfd == erim::net::kInvalidSocket) continue;
 
+            if (!erim::ftp_io::try_acquire_client_slot()) {
+                erim::net::close_socket(cfd);
+                continue;
+            }
+
             auto* sess = new (std::nothrow)
                 SftpClientSession(cfd, std::move(peer_ip), cfg, host_key);
             if (!sess) {
+                erim::ftp_io::release_client_slot();
                 erim::net::close_socket(cfd);
                 continue;
             }
@@ -2090,6 +2179,7 @@ namespace erim::server
             }
         }
 
+        erim::crypto::secure_wipe(host_key.seed.data(), host_key.seed.size());
         erim::net::close_socket(listen_fd);
         return 0;
     }

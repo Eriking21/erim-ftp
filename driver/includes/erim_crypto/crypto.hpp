@@ -47,6 +47,7 @@ namespace erim::crypto
        public:
         void init(const Key32& key, const Iv16& iv) noexcept;
         void process(uint8_t* data, size_t len) noexcept;
+        void wipe() noexcept;
 
        private:
         void

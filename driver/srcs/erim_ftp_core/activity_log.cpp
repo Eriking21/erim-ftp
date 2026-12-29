@@ -167,8 +167,13 @@ namespace erim::logs
             }
 
             ring_push_serialized(ctx->cur->line);
-            ctx->payload = ctx->cur->line;
-            ctx->payload.push_back('\n');
+            try {
+                ctx->payload = ctx->cur->line;
+                ctx->payload.push_back('\n');
+            } catch (...) {
+                finish_drain(ctx);
+                return;
+            }
             ctx->st = erim::unified::FsStat{};
             ctx->ok = 0;
             const bool sent =

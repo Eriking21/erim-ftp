@@ -15,6 +15,7 @@
 
 #include "auth.hpp"
 #include "device_plugin.hpp"
+#include "erim_crypto/crypto.hpp"
 #include "ftp_driver.hpp"
 #include "ftp_server.hpp"
 #include "ftp_ticket_io.hpp"
@@ -221,7 +222,20 @@ namespace erim::ftp_driver
                 bind_device<FtpVirtualDevice>();
             }
 
-            ~FtpVirtualDevice() noexcept { disconnect(); }
+            ~FtpVirtualDevice() noexcept {
+                disconnect();
+                erim::crypto::secure_wipe(m_host_seed, sizeof(m_host_seed));
+            }
+
+            void add_ref() noexcept {
+                m_refs.fetch_add(1u, std::memory_order_relaxed);
+            }
+
+            void release_ref() noexcept {
+                if (m_refs.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+                    delete this;
+                }
+            }
 
             void bind_snaps(const FtpSnaps& s) noexcept {
                 m_connected_snap = s.connected;
@@ -266,8 +280,7 @@ namespace erim::ftp_driver
                 set_status(State::Starting, {});
                 m_worker_active.store(1u, std::memory_order_release);
 
-                const PoolId pid = erim::ftp_io::ensure_ftp_pool(1u);
-                erim::unified::pool(pid).add_threads(1u);
+                (void)erim::ftp_io::ensure_ftp_pool(2u);
 
                 struct RootCheckCtx {
                     FtpVirtualDevice* dev{nullptr};
@@ -276,12 +289,14 @@ namespace erim::ftp_driver
                     int32_t ok{0};
                 };
 
+                add_ref();
                 auto* ctx = new (std::nothrow)
                     RootCheckCtx{this, m_cfg.server.root_dir.string(), {}, 0};
                 if (!ctx) {
                     m_worker_active.store(0u, std::memory_order_release);
                     g_server_in_use.store(false, std::memory_order_release);
                     set_status(State::Error, "sem memoria para rotina ftp");
+                    release_ref();
                     return;
                 }
 
@@ -310,6 +325,7 @@ namespace erim::ftp_driver
                                 g_server_in_use.store(
                                     false, std::memory_order_release
                                 );
+                                dev->release_ref();
                                 return;
                             }
 
@@ -355,12 +371,16 @@ namespace erim::ftp_driver
                                                     d->m_has_host_seed = true;
                                                 }
                                                 if (kc->raw_buf) {
+                                                    erim::crypto::secure_wipe(
+                                                        kc->raw_buf, kc->raw_len
+                                                    );
                                                     erim::unified::fs_free_buf(
                                                         kc->raw_buf
                                                     );
                                                 }
                                                 delete kc;
                                                 (void)d->op_run_server();
+                                                d->release_ref();
                                             },
                                             kctx
                                         );
@@ -370,6 +390,7 @@ namespace erim::ftp_driver
                             }
 
                             (void)dev->op_run_server();
+                            dev->release_ref();
                         },
                         ctx
                     );
@@ -378,13 +399,26 @@ namespace erim::ftp_driver
                     m_worker_active.store(0u, std::memory_order_release);
                     g_server_in_use.store(false, std::memory_order_release);
                     set_status(State::Error, "falha ao despachar rotina ftp");
+                    release_ref();
                 }
+            }
+
+            void mark_destroying() noexcept {
+                disconnect();
+                m_destroying.store(true, std::memory_order_release);
+                m_connected_snap = nullptr;
+                m_status_snap    = nullptr;
+                m_err_code_snap  = nullptr;
+                m_cwd_snap       = nullptr;
+                m_server_snap    = nullptr;
+                connected        = nullptr;
             }
 
             void disconnect() noexcept {
                 if (m_worker_active.load(std::memory_order_acquire) != 0u)
                     erim::proc::request_local_stop();
-                if (has_owner_key) {
+                if (!m_destroying.load(std::memory_order_acquire)
+                    && has_owner_key) {
                     if (m_connected_snap) {
                         erim::ftp_io::submit_snap_bool(
                             owner_key, m_connected_snap, false
@@ -393,6 +427,11 @@ namespace erim::ftp_driver
                     if (m_status_snap) {
                         erim::ftp_io::submit_snap_u32(
                             owner_key, m_status_snap, (uint32_t)State::Stopped
+                        );
+                    }
+                    if (m_server_snap) {
+                        erim::ftp_io::submit_snap_u64(
+                            owner_key, m_server_snap, 0u
                         );
                     }
                 }
@@ -473,6 +512,8 @@ namespace erim::ftp_driver
             Snap* m_err_code_snap{nullptr};
             Snap* m_cwd_snap{nullptr};
             Snap* m_server_snap{nullptr};
+            std::atomic<uint32_t> m_refs{1u};
+            std::atomic<bool> m_destroying{false};
             std::atomic<uint32_t> m_worker_active{0u};
             std::atomic<State> m_state{State::Stopped};
             State m_published_state{State::Stopped};
@@ -498,6 +539,10 @@ namespace erim::ftp_driver
                               on_ready
                           )
                         : erim::server::run_ftp_server(m_cfg.server, on_ready);
+                if (m_has_host_seed) {
+                    erim::crypto::secure_wipe(m_host_seed, sizeof(m_host_seed));
+                    m_has_host_seed = false;
+                }
 
                 if (m_state.load(std::memory_order_acquire) != State::Error) {
                     if (rc != 0 && !erim::proc::is_stop_requested()) {
@@ -522,40 +567,60 @@ namespace erim::ftp_driver
             }
         };
 
-        FtpVirtualDevice* dev_from_snaps(const FtpSnaps& snaps) noexcept {
-            if (!snaps.dev) return nullptr;
-            return (FtpVirtualDevice*)(uintptr_t)snaps.dev->pull<uint64_t>();
+        FtpVirtualDevice*
+        dev_from_call(FtpSnaps& snaps, Ticket* tk, bool& out_has_snaps) noexcept {
+            out_has_snaps =
+                tk != nullptr
+                && (tk->idx
+                    & (erim::unified::kCallFlagPassSnaps
+                       | erim::unified::kCallFlagSharedSnaps))
+                       != 0u;
+            if (tk) {
+                const uint32_t sess_delta = (uint8_t)tk->idx;
+                if (sess_delta != 0u) {
+                    auto* sess = (const SessionSlot*)(tk - sess_delta);
+                    if (sess->dev) return (FtpVirtualDevice*)sess->dev;
+                }
+            }
+            if (out_has_snaps && snaps.dev) {
+                return (FtpVirtualDevice*)(uintptr_t)snaps.dev->pull<uint64_t>();
+            }
+            return nullptr;
         }
 
-        uint32_t ftp_start(FtpSnaps& snaps, Ticket* /*tk*/) noexcept {
-            auto* dev = dev_from_snaps(snaps);
+        uint32_t ftp_start(FtpSnaps& snaps, Ticket* tk) noexcept {
+            bool has_snaps = false;
+            auto* dev      = dev_from_call(snaps, tk, has_snaps);
             if (!dev) return 0u;
-            dev->bind_snaps(snaps);
+            if (has_snaps) dev->bind_snaps(snaps);
             dev->connect();
             return 1u;
         }
 
-        uint32_t ftp_stop(FtpSnaps& snaps, Ticket* /*tk*/) noexcept {
-            auto* dev = dev_from_snaps(snaps);
+        uint32_t ftp_stop(FtpSnaps& snaps, Ticket* tk) noexcept {
+            bool has_snaps = false;
+            auto* dev      = dev_from_call(snaps, tk, has_snaps);
             if (!dev) return 0u;
-            dev->bind_snaps(snaps);
+            if (has_snaps) dev->bind_snaps(snaps);
             dev->disconnect();
             return 1u;
         }
 
         uint32_t ftp_status(FtpSnaps& snaps, Ticket* tk) noexcept {
-            auto* dev = dev_from_snaps(snaps);
+            bool has_snaps = false;
+            auto* dev      = dev_from_call(snaps, tk, has_snaps);
             if (!dev || !tk) return erim::unified::step_slots_v<FtpStatusReq>;
-            dev->bind_snaps(snaps);
+            if (has_snaps) dev->bind_snaps(snaps);
             const auto& req = erim::unified::ticket_inline_arg<FtpStatusReq>(*tk);
             dev->op_status(req);
             return erim::unified::step_slots_v<FtpStatusReq>;
         }
 
-        uint32_t ftp_run_server(FtpSnaps& snaps, Ticket* /*tk*/) noexcept {
-            auto* dev = dev_from_snaps(snaps);
+        uint32_t ftp_run_server(FtpSnaps& snaps, Ticket* tk) noexcept {
+            bool has_snaps = false;
+            auto* dev      = dev_from_call(snaps, tk, has_snaps);
             if (!dev) return 0u;
-            dev->bind_snaps(snaps);
+            if (has_snaps) dev->bind_snaps(snaps);
             dev->op_run_server();
             return 1u;
         }
@@ -589,7 +654,10 @@ namespace erim::ftp_driver
         }
 
         void destroy_ftp_device(DriverVirtualDevice* dev) noexcept {
-            delete (FtpVirtualDevice*)dev;
+            if (!dev) return;
+            auto* d = (FtpVirtualDevice*)dev;
+            d->mark_destroying();
+            d->release_ref();
         }
 
         constexpr auto kDeclRunJob = erim::decl_of<"run_job", void>();
