@@ -49,12 +49,23 @@ namespace erim::net
             return kInvalidSocket;
         }
 
+        // Non-blocking listen socket ensures ::accept() never hangs if a peer
+        // resets between ::select() readiness and ::accept().
+        u_long nb = 1u;
+        if (::ioctlsocket(fd, FIONBIO, &nb) != 0) {
+            close_socket(fd);
+            return kInvalidSocket;
+        }
+
         return fd;
     }
 
     SocketHandle accept_with_timeout(
         SocketHandle listen_fd, int timeout_ms, std::string* peer_ip
     ) {
+        if (listen_fd == kInvalidSocket) return kInvalidSocket;
+        if (timeout_ms < 0) timeout_ms = 0;
+
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(listen_fd, &rfds);
@@ -63,6 +74,8 @@ namespace erim::net
         tv.tv_sec  = timeout_ms / 1000;
         tv.tv_usec = (timeout_ms % 1000) * 1000;
 
+        // Note: Winsock WSARecv (IoTask::IoPoll) fails with WSAENOTCONN on
+        // listening sockets and IoTask::IoAccept is async without timeout.
         int ready = ::select(0, &rfds, nullptr, nullptr, &tv);
         if (ready <= 0) return kInvalidSocket;
 
@@ -71,6 +84,13 @@ namespace erim::net
         SocketHandle cfd =
             ::accept(listen_fd, (sockaddr*)(&client_addr), &client_len);
         if (cfd == kInvalidSocket) return kInvalidSocket;
+
+        // Winsock inherits FIONBIO from listen_fd; restore blocking mode on cfd.
+        u_long blocking = 0u;
+        if (::ioctlsocket(cfd, FIONBIO, &blocking) != 0) {
+            close_socket(cfd);
+            return kInvalidSocket;
+        }
 
         if (peer_ip) {
             char ip_buf[INET_ADDRSTRLEN]{};

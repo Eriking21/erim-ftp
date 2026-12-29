@@ -2,6 +2,7 @@
 
 #include <csignal>
 #include <cstring>
+#include <fcntl.h>
 #include <sys/select.h>
 #include <sys/time.h>
 
@@ -43,12 +44,23 @@ namespace erim::net
             close_socket(fd);
             return kInvalidSocket;
         }
+
+        // Non-blocking listen socket ensures ::accept() never hangs if a peer
+        // resets between ::select() readiness and ::accept().
+        const int flags = ::fcntl(fd, F_GETFL, 0);
+        if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+            close_socket(fd);
+            return kInvalidSocket;
+        }
         return fd;
     }
 
     SocketHandle accept_with_timeout(
         SocketHandle listen_fd, int timeout_ms, std::string* peer_ip
     ) {
+        if (listen_fd < 0 || listen_fd >= FD_SETSIZE) return kInvalidSocket;
+        if (timeout_ms < 0) timeout_ms = 0;
+
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(listen_fd, &rfds);
@@ -57,6 +69,8 @@ namespace erim::net
         tv.tv_sec  = timeout_ms / 1000;
         tv.tv_usec = (timeout_ms % 1000) * 1000;
 
+        // Note: IoTask::IoPoll/IoAccept are async continuations with no timeout
+        // parameter; keep bounded ::select until accept loops move to IoReactor.
         int ready = ::select(listen_fd + 1, &rfds, nullptr, nullptr, &tv);
         if (ready <= 0) return kInvalidSocket;
 
@@ -65,6 +79,15 @@ namespace erim::net
         SocketHandle cfd =
             ::accept(listen_fd, (sockaddr*)(&client_addr), &client_len);
         if (cfd == kInvalidSocket) return kInvalidSocket;
+
+        // Normalize accepted socket to blocking mode across Unix platforms.
+        const int cflags = ::fcntl(cfd, F_GETFL, 0);
+        if (cflags < 0
+            || ((cflags & O_NONBLOCK) != 0
+                && ::fcntl(cfd, F_SETFL, cflags & ~O_NONBLOCK) < 0)) {
+            close_socket(cfd);
+            return kInvalidSocket;
+        }
 
         if (peer_ip) {
             char ip_buf[INET_ADDRSTRLEN]{};
